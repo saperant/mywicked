@@ -1,0 +1,188 @@
+// Layer 0 and 1 tests. They drive views with the same two-pass cycle as
+// mw::Application, minus HTTP.
+#include <mw/mw.hpp>
+
+#include <functional>
+#include <iostream>
+
+namespace h = mw::html;
+
+static int failures = 0;
+
+#define CHECK(cond)                                                                    \
+    do {                                                                               \
+        if (!(cond)) {                                                                 \
+            std::cerr << __FILE__ << ':' << __LINE__ << ": CHECK(" #cond ") failed\n"; \
+            ++failures;                                                                \
+        }                                                                              \
+    } while (0)
+
+static bool contains(const std::string& haystack, std::string_view needle) {
+    return haystack.find(needle) != std::string::npos;
+}
+
+// DOM id of the element whose opening tag precedes `marker`.
+static std::string id_before(const std::string& html, std::string_view marker) {
+    auto pos = html.find(marker);
+    auto start = html.rfind(" id=\"", pos) + 5;
+    return html.substr(start, html.find('"', start) - start);
+}
+
+struct Harness {
+    std::function<void(mw::Ui&)> view;
+    mw::StateStore store;
+    mw::RegionTracker regions;
+
+    std::string open() {
+        mw::Ui ui(mw::Pass::Render, nullptr, "/ev/", store);
+        view(ui);
+        store.sweep();
+        return regions.full(ui);
+    }
+
+    std::string fire(const mw::Event& ev) {
+        {
+            mw::Ui dispatch(mw::Pass::Dispatch, &ev, "/ev/", store);
+            view(dispatch);
+        }
+        mw::Ui ui(mw::Pass::Render, &ev, "/ev/", store);
+        view(ui);
+        store.sweep();
+        return regions.delta(ui);
+    }
+};
+
+static void test_html() {
+    using namespace h;
+    auto s = to_string(div(cls("a\"b"), "x<y", raw("<b>"), input(checked()), el("script", "a<b")));
+    CHECK(s == R"(<div class="a&quot;b">x&lt;y<b><input checked><script>a<b</script></div>)");
+    CHECK(to_string(button(hx::post("/x"), hx::swap(hx::Swap::OuterHTML), "Go")) ==
+          R"(<button hx-post="/x" hx-swap="outerHTML">Go</button>)");
+}
+
+static void test_counter_sends_only_changed_region() {
+    int count = 0;
+    Harness app{[&](mw::Ui& ui) {
+        ui.heading("Counter");
+        ui.region("value", [&] { ui.textf("Count: {}", count); });
+        if (ui.button("+")) ++count;
+    }};
+    auto page = app.open();
+    CHECK(contains(page, "Count: 0"));
+
+    auto delta = app.fire({.target = id_before(page, ">+</button>")});
+    CHECK(count == 1);
+    CHECK(contains(delta, "Count: 1"));  // the render pass already sees the new value
+    CHECK(contains(delta, "hx-swap-oob"));
+    CHECK(!contains(delta, "mw-root"));  // unchanged root is not re-sent
+
+    CHECK(app.fire({.target = "nothing"}).empty());
+}
+
+static void test_input_binding() {
+    std::string name, greeting;
+    Harness app{[&](mw::Ui& ui) {
+        ui.input_text("Name", name);
+        if (ui.button("Greet")) greeting = "Hi " + name;
+        ui.text(greeting);
+    }};
+    auto page = app.open();
+    auto input_id = id_before(page, " name=\"");
+    auto delta = app.fire({.target = id_before(page, ">Greet<"), .values = {{input_id, "Bob"}}});
+    CHECK(name == "Bob");
+    CHECK(contains(delta, "Hi Bob"));
+    CHECK(contains(delta, R"(value="Bob")"));
+}
+
+static void test_cleared_input_is_resent() {
+    std::string draft;
+    std::vector<std::string> items;
+    Harness app{[&](mw::Ui& ui) {
+        ui.region("add", [&] {
+            if (ui.input_text("##new", draft, {.submit_on_enter = true})) {
+                items.push_back(draft);
+                draft.clear();
+            }
+        });
+        ui.region("other", [&] { ui.text("static"); });
+    }};
+    auto page = app.open();
+    auto id = id_before(page, " name=\"");
+    // The server rendered value="" before and after, but the browser shows
+    // "milk", so the region must still be swapped.
+    auto delta = app.fire({.target = id, .values = {{id, "milk"}}});
+    CHECK(items.size() == 1);
+    CHECK(contains(delta, R"(value="")"));
+    CHECK(!contains(delta, "static"));
+}
+
+static void test_checkbox() {
+    bool on = false;
+    Harness app{[&](mw::Ui& ui) { ui.checkbox("On", on); }};
+    auto page = app.open();
+    auto id = id_before(page, " type=\"checkbox\"");
+    app.fire({.target = id, .values = {{id, "1"}}});
+    CHECK(on);
+    app.fire({.target = id, .values = {{id, "0"}}});
+    CHECK(!on);
+}
+
+static void test_duplicate_ids_throw() {
+    Harness app{[](mw::Ui& ui) {
+        ui.button("X");
+        ui.button("X");
+    }};
+    bool threw = false;
+    try {
+        app.open();
+    } catch (const std::logic_error&) {
+        threw = true;
+    }
+    CHECK(threw);
+
+    Harness ok{[](mw::Ui& ui) {
+        ui.button("X##1");
+        ui.button("X##2");
+        for (int i = 0; i < 2; ++i) {
+            auto scope = ui.push_id(i);
+            ui.button("X");
+        }
+    }};
+    ok.open();
+}
+
+static void test_widget_state_lifetime() {
+    std::vector<int> items{1, 2};
+    Harness app{[&](mw::Ui& ui) {
+        for (int id : items) {
+            auto scope = ui.push_id(id);
+            int& clicks = ui.state<int>("clicks");
+            if (ui.button("Click")) ++clicks;
+            ui.textf("item {} clicks {}", id, clicks);
+        }
+    }};
+    auto page = app.open();
+    auto delta = app.fire({.target = id_before(page, ">Click<")});
+    CHECK(contains(delta, "item 1 clicks 1"));
+    CHECK(contains(delta, "item 2 clicks 0"));
+    CHECK(app.store.size() == 2);
+
+    items = {2};  // item 1 unmounts: its state is dropped
+    app.fire({.target = "nothing"});
+    CHECK(app.store.size() == 1);
+}
+
+int main() {
+    test_html();
+    test_counter_sends_only_changed_region();
+    test_input_binding();
+    test_cleared_input_is_resent();
+    test_checkbox();
+    test_duplicate_ids_throw();
+    test_widget_state_lifetime();
+    if (failures) {
+        std::cerr << failures << " check(s) failed\n";
+        return 1;
+    }
+    std::cout << "all tests passed\n";
+}

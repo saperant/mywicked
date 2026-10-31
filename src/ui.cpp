@@ -1,0 +1,248 @@
+#include "mw/ui.hpp"
+
+#include <algorithm>
+
+namespace mw {
+
+namespace {
+
+constexpr std::uint64_t kFnvOffset = 14695981039346656037ull;
+constexpr std::uint64_t kFnvPrime = 1099511628211ull;
+
+struct Label {
+    std::string_view visible;
+    std::string_view id;
+};
+
+Label parse_label(std::string_view label) {
+    if (auto p = label.find("###"); p != std::string_view::npos) return {label.substr(0, p), label.substr(p + 3)};
+    if (auto p = label.find("##"); p != std::string_view::npos) return {label.substr(0, p), label};
+    return {label, label};
+}
+
+}  // namespace
+
+// ---- StateStore -------------------------------------------------------------
+
+void StateStore::begin_frame() {
+    for (auto& [key, slot] : slots_) slot.touched = false;
+}
+
+void StateStore::sweep() {
+    std::erase_if(slots_, [](const auto& kv) { return !kv.second.touched; });
+}
+
+// ---- Ui ---------------------------------------------------------------------
+
+Ui::Ui(Pass pass, const Event* event, std::string event_url, StateStore& store)
+    : pass_(pass),
+      event_(event),
+      event_url_(std::move(event_url)),
+      store_(store),
+      // The root is always a region, so a page without regions still updates
+      // correctly (just less surgically). Every request includes all inputs.
+      root_(html::div(html::id("mw-root"), html::flag("data-mw-region"), html::hx::swap(html::hx::Swap::None),
+                      html::hx::include("#mw-root"))) {
+    stack_.push_back(&root_);
+    seeds_.push_back(kFnvOffset);
+    open_regions_.push_back("mw-root");
+    if (pass_ == Pass::Render) store_.begin_frame();
+}
+
+std::uint64_t Ui::mix(std::uint64_t seed, std::string_view key) {
+    // FNV-1a over the key's length and bytes; the length keeps scope
+    // boundaries unambiguous ("ab"/"c" vs "a"/"bc").
+    std::uint64_t h = seed;
+    auto feed = [&](unsigned char c) {
+        h ^= c;
+        h *= kFnvPrime;
+    };
+    std::size_t n = key.size();
+    for (int i = 0; i < 8; ++i, n >>= 8) feed(static_cast<unsigned char>(n));
+    for (unsigned char c : key) feed(c);
+    return h;
+}
+
+std::string Ui::dom_id(char prefix, std::uint64_t h) { return std::format("{}{:016x}", prefix, h); }
+
+std::uint64_t Ui::claim(std::string_view id_part, std::string_view what) {
+    auto h = mix(seeds_.back(), id_part);
+    if (!used_.insert(h).second) {
+        throw std::logic_error(std::format(
+            "mw::Ui: duplicate {} id '{}' in this scope; wrap it in ui.push_id() or use a 'Label##unique' label",
+            what, id_part));
+    }
+    return h;
+}
+
+const std::string* Ui::client_value(const std::string& name) const {
+    if (!event_) return nullptr;
+    auto it = event_->values.find(name);
+    return it == event_->values.end() ? nullptr : &it->second;
+}
+
+void Ui::check_client_value(const std::string& name, std::string_view rendered) {
+    // The browser's input already holds what the user typed, so the region
+    // must be re-sent whenever the view rendered something else (e.g. cleared it).
+    if (pass_ != Pass::Render) return;
+    if (auto v = client_value(name); v && *v != rendered) stale_.insert(open_regions_.back());
+}
+
+bool Ui::fired(const std::string& id) const { return pass_ == Pass::Dispatch && event_ && event_->target == id; }
+
+Ui::IdScope Ui::push_id(std::string_view key) {
+    seeds_.push_back(mix(seeds_.back(), key));
+    return IdScope(*this);
+}
+
+Ui::IdScope Ui::push_id(std::int64_t key) { return push_id(std::to_string(key)); }
+
+void Ui::add(html::Node node) { stack_.back()->append(std::move(node)); }
+
+void Ui::text(std::string_view s) { add(html::span(html::cls("mw-text"), s)); }
+
+void Ui::heading(std::string_view s, int level) {
+    level = std::clamp(level, 1, 6);
+    add(html::el(std::format("h{}", level), s));
+}
+
+bool Ui::button(std::string_view label, const ButtonOptions& opts) {
+    auto [visible, id_part] = parse_label(label);
+    auto id = dom_id('w', claim(id_part, "button"));
+    auto b = html::button(html::id(id), html::type("button"), html::hx::post(event_url_ + id), visible);
+    if (!opts.cls.empty()) b.set(html::cls(opts.cls));
+    if (opts.disabled) b.set(html::disabled());
+    if (!opts.confirm.empty()) b.set(html::hx::confirm(opts.confirm));
+    add(std::move(b));
+    return fired(id);
+}
+
+bool Ui::input_text(std::string_view label, std::string& value, const InputOptions& opts) {
+    auto [visible, id_part] = parse_label(label);
+    auto id = dom_id('w', claim(id_part, "input"));
+
+    bool changed = false;
+    if (auto v = dispatching() ? client_value(id) : nullptr) {
+        changed = *v != value;
+        value = *v;
+    }
+    check_client_value(id, value);
+
+    auto in = html::input(html::id(id), html::name(id), html::type(opts.type), html::value(value));
+    if (!opts.placeholder.empty()) in.set(html::placeholder(opts.placeholder));
+    if (opts.submit_on_enter || !opts.trigger.empty()) {
+        in.set(html::hx::post(event_url_ + id));
+        in.set(html::hx::trigger(opts.trigger.empty() ? "keyup[key=='Enter']" : opts.trigger));
+    }
+    if (visible.empty()) {
+        add(std::move(in));
+    } else {
+        add(html::label(html::cls("mw-field"), html::span(visible), std::move(in)));
+    }
+    return opts.submit_on_enter ? fired(id) : changed;
+}
+
+bool Ui::checkbox(std::string_view label, bool& value) {
+    auto [visible, id_part] = parse_label(label);
+    auto id = dom_id('w', claim(id_part, "checkbox"));
+
+    bool changed = false;
+    if (auto v = dispatching() ? client_value(id) : nullptr) {
+        bool now = *v == "1";
+        changed = now != value;
+        value = now;
+    }
+    check_client_value(id, value ? "1" : "0");
+
+    // Unchecked boxes are not submitted, so a hidden "0" with the same name
+    // precedes the box; the server keeps the last value it sees.
+    auto box = html::input(html::id(id), html::type("checkbox"), html::name(id), html::value("1"),
+                           html::hx::post(event_url_ + id), html::hx::trigger("change"));
+    if (value) box.set(html::checked());
+    add(html::label(html::cls("mw-check"), html::input(html::type("hidden"), html::name(id), html::value("0")),
+                    std::move(box), visible));
+    return changed;
+}
+
+// ---- RegionTracker ----------------------------------------------------------
+
+namespace {
+
+struct RegionSnapshot {
+    const html::Node* node;
+    std::string id;
+    std::size_t hash;  // of the region's own content, nested regions stubbed out
+    int parent;
+};
+
+bool is_region(const html::Node& n) { return n.kind() == html::Node::Kind::Element && n.has("data-mw-region"); }
+
+void collect(const html::Node& region, int parent, std::vector<RegionSnapshot>& out) {
+    int self = static_cast<int>(out.size());
+    out.push_back({&region, *region.get("id"), 0, parent});
+
+    std::vector<const html::Node*> nested;
+    html::RenderOptions opts;
+    opts.substitute = [&](const html::Node& n, std::string& s) {
+        if (!is_region(n)) return false;
+        s += "<!--region ";
+        s += *n.get("id");
+        s += "-->";
+        nested.push_back(&n);
+        return true;
+    };
+    std::string own;
+    html::render(region, own, opts);
+    out[self].hash = std::hash<std::string>{}(own);
+
+    for (const auto* n : nested) collect(*n, self, out);
+}
+
+std::vector<RegionSnapshot> snapshot(const html::Node& root) {
+    std::vector<RegionSnapshot> out;
+    collect(root, -1, out);
+    return out;
+}
+
+void remember(const std::vector<RegionSnapshot>& snaps, std::unordered_map<std::string, std::size_t>& last) {
+    last.clear();
+    for (const auto& s : snaps) last[s.id] = s.hash;
+}
+
+}  // namespace
+
+static const html::Attr kOob = html::hx::swap_oob();
+
+std::string RegionTracker::full(const Ui& ui, bool oob) {
+    remember(snapshot(ui.root()), last_);
+    std::string out;
+    html::RenderOptions opts;
+    if (oob) opts.extra_root_attrs = {&kOob, 1};
+    html::render(ui.root(), out, opts);
+    return out;
+}
+
+std::string RegionTracker::delta(const Ui& ui) {
+    auto snaps = snapshot(ui.root());
+
+    // Snapshots are in pre-order, so a parent is always decided before its
+    // children. A sent region already carries everything nested inside it.
+    std::vector<bool> sent(snaps.size()), covered(snaps.size());
+    std::string out;
+    for (std::size_t i = 0; i < snaps.size(); ++i) {
+        const auto& s = snaps[i];
+        if (s.parent >= 0) covered[i] = covered[s.parent] || sent[s.parent];
+        auto it = last_.find(s.id);
+        bool dirty = it == last_.end() || it->second != s.hash || ui.stale(s.id);
+        if (dirty && !covered[i]) {
+            sent[i] = true;
+            html::RenderOptions opts;
+            opts.extra_root_attrs = {&kOob, 1};
+            html::render(*s.node, out, opts);
+        }
+    }
+    remember(snaps, last_);
+    return out;
+}
+
+}  // namespace mw
