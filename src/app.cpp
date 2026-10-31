@@ -11,35 +11,19 @@
 
 namespace mw {
 
-std::string Page::param(std::string_view name) const {
-    auto it = params_.find(name);
-    return it == params_.end() ? std::string() : it->second;
-}
-
 namespace {
 
 constexpr std::string_view kCookie = "mw_sid";
 
-constexpr std::string_view kCss = R"css(
-:root{color-scheme:light dark;--fg:#1d1d1f;--muted:#6e6e73;--bg:#f7f7f8;--card:#fff;--line:#d6d6dc;--accent:#2f6fde}
-@media (prefers-color-scheme:dark){:root{--fg:#ececf0;--muted:#9a9aa3;--bg:#161618;--card:#202024;--line:#3a3a41;--accent:#7aa5ff}}
+// Full-page chrome; widget styles come from default_css().
+constexpr std::string_view kPageCss = R"css(
+:root{color-scheme:light dark}
 *{box-sizing:border-box}
-body{margin:0;font:15px/1.5 system-ui,sans-serif;color:var(--fg);background:var(--bg)}
-#mw-root{max-width:40rem;margin:2rem auto;padding:0 1rem}
-#mw-root,.mw-col{display:flex;flex-direction:column;align-items:flex-start;gap:.75rem}
-.mw-row{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem}
-[data-mw-region]:not(#mw-root){display:contents}
-.mw-card{align-self:stretch;padding:1rem;border:1px solid var(--line);border-radius:10px;background:var(--card)}
-h1,h2,h3{margin:.25rem 0}
-button{font:inherit;padding:.3rem .8rem;border:1px solid var(--line);border-radius:6px;background:var(--card);color:inherit;cursor:pointer}
-button:hover{border-color:var(--accent)}
-input:not([type=checkbox]){font:inherit;padding:.3rem .6rem;border:1px solid var(--line);border-radius:6px;background:var(--card);color:inherit}
-.mw-field{display:flex;flex-direction:column;gap:.2rem}
-.mw-field>span{font-size:.85em;color:var(--muted)}
-.mw-check{display:inline-flex;align-items:center;gap:.4rem}
+body{margin:0;font:15px/1.5 system-ui,sans-serif;color:#1d1d1f;background:#f7f7f8}
+@media (prefers-color-scheme:dark){body{color:#ececf0;background:#161618}}
+body>.mw-root{max-width:40rem;margin:2rem auto;padding:0 1rem}
 .mw-nav{display:flex;gap:1rem}
-.mw-nav a{color:var(--accent)}
-#mw-error{position:fixed;inset:auto 1rem 1rem 1rem;margin:0;padding:1rem;background:#b3261e;color:#fff;border-radius:8px;white-space:pre-wrap;cursor:pointer}
+.mw-nav a{color:var(--mw-accent)}
 )css";
 
 constexpr std::string_view kJs = R"js(
@@ -59,7 +43,8 @@ constexpr std::string_view kJs = R"js(
 )js";
 
 struct PageSlot {
-    std::unique_ptr<Page> page;
+    std::unique_ptr<PageRuntime> runtime;
+    std::string mount;
     std::uint64_t last_used = 0;
 };
 
@@ -126,11 +111,10 @@ html::Node meta_node(std::string_view title, std::uint64_t version) {
 }  // namespace
 
 struct Application::Impl {
-    explicit Impl(const Options& o) : options(o) {}
+    explicit Impl(Application& a) : app(a), css(std::string(default_css()) + std::string(kPageCss)) {}
 
-    const Options& options;
-    std::vector<std::pair<std::string, Factory>> routes;
-    std::string css{kCss};
+    Application& app;
+    std::string css;
 
     std::mutex mtx;
     std::unordered_map<std::string, std::shared_ptr<SessionEntry>> sessions;
@@ -140,7 +124,8 @@ struct Application::Impl {
         auto now = std::chrono::steady_clock::now();
         std::lock_guard lock(mtx);
         // A linear sweep per request is fine at prototype scale.
-        std::erase_if(sessions, [&](const auto& kv) { return now - kv.second->last_access > options.session_timeout; });
+        std::erase_if(sessions,
+                      [&](const auto& kv) { return now - kv.second->last_access > app.options.session_timeout; });
         auto it = sessions.find(id);
         if (it == sessions.end()) return nullptr;
         it->second->last_access = now;
@@ -160,7 +145,7 @@ struct Application::Impl {
     }
 
     void evict_pages(SessionEntry& s) const {
-        while (s.pages.size() > options.max_pages_per_session) {
+        while (s.pages.size() > app.options.max_pages_per_session) {
             auto oldest = std::ranges::min_element(s.pages, {}, [](const auto& kv) { return kv.second.last_used; });
             s.pages.erase(oldest);
         }
@@ -171,14 +156,9 @@ struct Application::Impl {
         auto doc = el("html", attr("lang", "en"),
                       el("head", el("meta", attr("charset", "utf-8")),
                          el("meta", name("viewport"), attr("content", "width=device-width, initial-scale=1")),
-                         el("title", title), el("script", attr("src", options.htmx_src)), el("style", css)),
+                         el("title", title), el("script", attr("src", app.options.htmx_src)), el("style", css)),
                       el("body", raw(root_html), meta_node(title, version), el("script", std::string(kJs))));
         return "<!doctype html>" + to_string(doc);
-    }
-
-    static void prepare(Page& page, SessionEntry& s) {
-        page.session_ = &s.session;
-        page.redirect_.clear();
     }
 
     // GET <mount>[?N]: render page instance N, or create one and redirect to it.
@@ -189,7 +169,7 @@ struct Application::Impl {
 
         // Wicket-style URLs: a bare numeric key (`/todo?3`) names the page instance.
         std::optional<int> page_id;
-        std::map<std::string, std::string, std::less<>> params;
+        Params params;
         for (const auto& [k, v] : req.params) {
             if (auto n = v.empty() ? parse_int(k) : std::nullopt) {
                 page_id = n;
@@ -198,44 +178,37 @@ struct Application::Impl {
             }
         }
 
-        Page* page = nullptr;
+        PageRuntime* runtime = nullptr;
         if (page_id) {
             auto it = entry->pages.find(*page_id);
-            if (it != entry->pages.end() && it->second.page->mount_ == path) {
+            if (it != entry->pages.end() && it->second.mount == path) {
                 it->second.last_used = ++entry->tick;
-                page = it->second.page.get();
+                runtime = it->second.runtime.get();
             }
         }
 
-        if (!page) {
-            auto fresh = factory();
-            fresh->mount_ = path;
-            fresh->params_ = params;
-            prepare(*fresh, *entry);
-            fresh->on_init();
+        if (!runtime) {
             int id = entry->next_page_id++;
-            entry->pages[id] = {std::move(fresh), ++entry->tick};
-            evict_pages(*entry);
             auto url = std::format("{}?{}", path, id);
             for (const auto& [k, v] : params) url += std::format("&{}={}", url_encode(k), url_encode(v));
+            PageRuntime::Options opts{.event_url = event_url(id), .params = std::move(params)};
+            entry->pages[id] = {std::make_unique<PageRuntime>(factory(), entry->session, std::move(opts)), path,
+                                ++entry->tick};
+            evict_pages(*entry);
             res.set_redirect(url);
             return;
         }
 
-        prepare(*page, *entry);
-        Ui ui(Pass::Render, nullptr, event_url(*page_id), page->store_);
-        page->render(ui);
-        page->store_.sweep();
-        if (!page->redirect_.empty()) {
-            res.set_redirect(page->redirect_);
+        auto up = runtime->render();
+        if (!up.redirect.empty()) {
+            res.set_redirect(up.redirect);
             return;
         }
-        auto body = page->regions_.full(ui);
         res.set_header("Cache-Control", "no-store");
-        res.set_content(document(page->title(), body, ++page->version_), "text/html; charset=utf-8");
+        res.set_content(document(runtime->title(), up.html, runtime->version()), "text/html; charset=utf-8");
     }
 
-    // POST /_mw/<page>/<widget>: dispatch pass, render pass, send changed regions.
+    // POST /_mw/<page>/<widget>: run the event, send changed regions.
     void handle_event(const httplib::Request& req, httplib::Response& res) {
         auto page_id = parse_int(req.matches[1].str());
         auto entry = find_session(req);
@@ -251,39 +224,26 @@ struct Application::Impl {
             return;
         }
         it->second.last_used = ++entry->tick;
-        Page& page = *it->second.page;
+        PageRuntime& runtime = *it->second.runtime;
 
         Event ev;
         ev.target = req.matches[2].str();
-        for (const auto& [k, v] : req.params) ev.values.insert_or_assign(k, v);
+        for (const auto& [k, v] : req.params) ev.values.insert_or_assign(k, v);  // last value wins
 
         // Another tab showing this page instance has rendered since this DOM was
         // drawn, so the event may refer to UI that is gone and the tracker no
         // longer knows what this tab shows. Drop the event and resync instead.
         auto v = ev.values.find("_mw_v");
-        bool stale = v == ev.values.end() || v->second != std::to_string(page.version_);
+        bool stale = v == ev.values.end() || v->second != std::to_string(runtime.version());
 
-        auto url = event_url(*page_id);
-        prepare(page, *entry);
-        if (!stale) {
-            Ui dispatch(Pass::Dispatch, &ev, url, page.store_);
-            page.render(dispatch);
-        }
-        Ui ui(Pass::Render, stale ? nullptr : &ev, url, page.store_);
-        if (page.redirect_.empty()) {
-            page.render(ui);
-            page.store_.sweep();
-        }
-        if (!page.redirect_.empty()) {
-            res.set_header("HX-Redirect", page.redirect_);
+        auto up = stale ? runtime.resync() : runtime.handle(ev);
+        if (!up.redirect.empty()) {
+            res.set_header("HX-Redirect", up.redirect);
             return;
         }
-
-        auto out = stale ? page.regions_.full(ui, true) : page.regions_.delta(ui);
-        auto meta = meta_node(page.title(), ++page.version_);
+        auto meta = meta_node(runtime.title(), runtime.version());
         meta.set(html::hx::swap_oob());
-        out += html::to_string(meta);
-        res.set_content(out, "text/html; charset=utf-8");
+        res.set_content(up.html + html::to_string(meta), "text/html; charset=utf-8");
     }
 
     template <class F>
@@ -302,18 +262,14 @@ struct Application::Impl {
     }
 };
 
-Application::Application() : impl_(std::make_unique<Impl>(options)) {}
+Application::Application() : impl_(std::make_unique<Impl>(*this)) {}
 Application::~Application() = default;
-
-void Application::add_route(std::string path, Factory factory) {
-    impl_->routes.emplace_back(std::move(path), std::move(factory));
-}
 
 void Application::add_css(std::string_view css) { impl_->css += css; }
 
 void Application::listen(const std::string& host, int port) {
     httplib::Server server;
-    for (const auto& [path, factory] : impl_->routes) {
+    for (const auto& [path, factory] : pages()) {
         server.Get(path, [this, path, factory](const httplib::Request& req, httplib::Response& res) {
             impl_->guarded(res, false, [&] { impl_->handle_get(path, factory, req, res); });
         });

@@ -1,17 +1,15 @@
-// Demo: a counter (a state struct + view function) and a todo list that uses
-// all three state scopes (session, page, widget).
+#pragma once
+// Pages shared by the server demo and the WebAssembly demo. Nothing here knows
+// which host runs it.
 #include <mw/mw.hpp>
 
 #include <algorithm>
 #include <optional>
 
-using namespace mw;
-namespace h = mw::html;
+namespace demo {
 
-static void nav(Ui& ui) {
-    // Layer 0 nodes can be dropped into any view.
-    ui.add(h::nav(h::cls("mw-nav"), h::a(h::href("/"), "Counter"), h::a(h::href("/todo"), "Todo")));
-}
+using mw::Ui;
+namespace h = mw::html;
 
 // ---- Counter -----------------------------------------------------------------
 
@@ -19,8 +17,7 @@ struct Counter {
     int count = 0;
 };
 
-static void counter_view(Ui& ui, Counter& c) {
-    nav(ui);
+inline void counter_view(Ui& ui, Counter& c) {
     ui.heading("Counter");
     // Only this region is re-sent when the count changes.
     ui.region("value", [&] { ui.textf("Count: {}", c.count); });
@@ -29,7 +26,6 @@ static void counter_view(Ui& ui, Counter& c) {
         if (ui.button("+")) ++c.count;
         if (ui.button("Reset")) c.count = 0;
     });
-    ui.text("Reloading keeps the count (page state); the nav link starts a fresh page instance.");
 }
 
 // ---- Todo --------------------------------------------------------------------
@@ -40,7 +36,7 @@ struct Todo {
     bool done = false;
 };
 
-// Session state: survives navigating between pages.
+// Session state: shared by every page (server) or every mounted UI (WebAssembly).
 struct TodoList {
     std::vector<Todo> items;
     int next_id = 1;
@@ -49,7 +45,7 @@ struct TodoList {
 // A component is just a function. Its private `editing` flag lives in
 // ui.state<>() under the item's ID scope, so the page never sees it.
 // Returns true when the user asks to delete the item.
-static bool todo_item(Ui& ui, Todo& t) {
+inline bool todo_item(Ui& ui, Todo& t) {
     auto scope = ui.push_id(t.id);
     bool& editing = ui.state<bool>("editing");
     bool remove = false;
@@ -67,13 +63,12 @@ static bool todo_item(Ui& ui, Todo& t) {
     return remove;
 }
 
-class TodoPage : public Page {
+class TodoPage : public mw::Page {
 public:
     std::string title() const override { return std::format("Todo ({})", open_count()); }
 
     void render(Ui& ui) override {
         auto& list = session().get<TodoList>();
-        nav(ui);
         ui.heading("Todo");
 
         ui.region("add", [&] {
@@ -114,13 +109,9 @@ private:
         draft_.clear();
     }
 
-    std::string draft_;  // page state: kept across reloads of this page instance
+    std::string draft_;  // page state
 };
 
-int main() {
-    Application app;
-    app.add_css(".todo.done{text-decoration:line-through;color:var(--muted)}");
-    app.mount<Counter>("/", counter_view, "Counter");
-    app.mount<TodoPage>("/todo");
-    app.listen("127.0.0.1", 8080);
-}
+inline constexpr std::string_view kCss = ".todo.done{text-decoration:line-through;color:var(--mw-muted)}";
+
+}  // namespace demo

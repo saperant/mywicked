@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>mywicked in WebAssembly</title>
+  <style>
+    /* The host site's own styles: mywicked widgets inherit color and font. */
+    :root { color-scheme: light dark; }
+    body { margin: 0; font: 15px/1.5 Georgia, serif; color: #2b2622; background: #fbf8f3; }
+    @media (prefers-color-scheme: dark) { body { color: #ece6dd; background: #1b1916; } }
+    header, main { max-width: 56rem; margin: 0 auto; padding: 1.5rem 1rem; }
+    header p { margin: 0; opacity: .7; }
+    main { display: grid; grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); gap: 1.5rem; }
+    .widget { padding: 1rem 1.25rem; border: 1px solid color-mix(in srgb, currentColor 18%, transparent); border-radius: 12px; }
+    .todo.done { text-decoration: line-through; opacity: .6; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>A static website</h1>
+    <p>Each box below is a mywicked UI running in WebAssembly. No server involved.</p>
+  </header>
+  <main>
+    <section class="widget" id="counter"></section>
+    <section class="widget" id="clock"></section>
+    <section class="widget" id="todo"></section>
+  </main>
+  <script type="module">
+    import createDemo from './demo_wasm.js';
+    import { load } from './mw.js';
+
+    const mw = await load(createDemo);
+    mw.mount(document.getElementById('counter'), 'counter');
+    mw.mount(document.getElementById('clock'), 'clock');
+    mw.mount(document.getElementById('todo'), 'todo');
+  </script>
+</body>
+</html>

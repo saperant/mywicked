@@ -34,18 +34,18 @@ void StateStore::sweep() {
 
 // ---- Ui ---------------------------------------------------------------------
 
-Ui::Ui(Pass pass, const Event* event, std::string event_url, StateStore& store)
+Ui::Ui(Pass pass, const Event* event, std::string event_url, StateStore& store, std::string root_id)
     : pass_(pass),
       event_(event),
       event_url_(std::move(event_url)),
       store_(store),
       // The root is always a region, so a page without regions still updates
       // correctly (just less surgically). Every request includes all inputs.
-      root_(html::div(html::id("mw-root"), html::flag("data-mw-region"), html::hx::swap(html::hx::Swap::None),
-                      html::hx::include("#mw-root"))) {
+      root_(html::div(html::id(root_id), html::cls("mw-root"), html::flag("data-mw-region"),
+                      html::hx::swap(html::hx::Swap::None), html::hx::include("#" + root_id))) {
     stack_.push_back(&root_);
-    seeds_.push_back(kFnvOffset);
-    open_regions_.push_back("mw-root");
+    seeds_.push_back(mix(kFnvOffset, root_id));
+    open_regions_.push_back(std::move(root_id));
     if (pass_ == Pass::Render) store_.begin_frame();
 }
 

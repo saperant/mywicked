@@ -1,8 +1,9 @@
 # mywicked
 
-Server-side UI for C++20, combining ideas from Apache Wicket (stateful server
-pages), immediate-mode GUIs (the UI is a function re-run per request; widgets
-return events) and htmx (the wire protocol: HTML fragments over HTTP).
+C++20 UI combining ideas from Apache Wicket (stateful pages), immediate-mode
+GUIs (the UI is a function re-run per event; widgets return what happened) and
+htmx (HTML fragments as the update format). The same views run either
+**server-side** (HTTP + htmx) or **in the browser** (WebAssembly + `web/mw.js`).
 
 ```cpp
 struct Counter { int count = 0; };
@@ -12,11 +13,13 @@ void counter_view(mw::Ui& ui, Counter& c) {
     if (ui.button("+")) ++c.count;
 }
 
-int main() {
-    mw::Application app;
-    app.mount<Counter>("/", counter_view, "Counter");
-    app.listen("127.0.0.1", 8080);
-}
+// Server
+mw::Application app;
+app.mount<Counter>("/", counter_view, "Counter");
+app.listen("127.0.0.1", 8080);
+
+// WebAssembly
+mw::wasm::host().mount<Counter>("counter", counter_view);
 ```
 
 ## Layers
@@ -25,39 +28,64 @@ int main() {
 |---|---|---|
 | 0 | `mw/html.hpp` | HTML tree (`Node`), builders (`div(cls("x"), ...)`), `hx::` attributes, escaping renderer |
 | 1 | `mw/ui.hpp` | `Ui`: immediate-mode widgets, ID stack, regions, widget state; `RegionTracker` diffing |
-| 2 | `mw/app.hpp` | `Application`, `Page`, `Session`: routing, page instances, sessions, HTTP (cpp-httplib) |
+| 2 | `mw/page.hpp` | `Page`, `Session`, `PageRegistry`, `PageRuntime`: the host-neutral event cycle |
+| host | `mw/app.hpp` | `Application`: HTTP via cpp-httplib, sessions, `?N` page instances, htmx |
+| host | `mw/wasm.hpp` | `wasm::Host`: Emscripten bindings driven by `web/mw.js` |
 
-Each layer only depends on the one below; Layer 0 nodes can be added from any view with `ui.add(...)`.
+CMake targets: `mw_core` (layers 0-2), `mw_server`, `mw_wasm`.
 
-## Request lifecycle
+## The event cycle (`PageRuntime`)
 
-1. `GET /todo` creates a page instance and redirects to `/todo?N` (as Wicket does), so
-   reloads keep that instance's state.
-2. Every widget posts to `/_mw/N/<widget-id>`, including all inputs on the page
-   (`hx-include="#mw-root"`).
-3. The server runs the view twice:
+1. Every widget posts to `<event_url><widget-id>` along with every input value in its root.
+2. The view runs twice:
    - **Dispatch**: applies input values; the widget that fired returns `true`; state changes.
    - **Render**: draws the new state. No IMGUI one-frame lag.
-4. `RegionTracker` hashes each region's own content (nested regions stubbed out) and returns
+3. `RegionTracker` hashes each region's own content (nested regions stubbed out) and returns
    only changed regions as `hx-swap-oob` fragments. A region is also resent when one of its
    inputs no longer matches what the browser shows (e.g. a field cleared after submit).
 
-Each response bumps the page's render version (kept in `#mw-meta` and echoed back on every
-request). If an event comes from an older render, e.g. a second tab on the same `/todo?3`,
-the event is ignored and the whole page is re-sent to that tab, so stale clicks and input
-values never touch the state.
+Hosts only move events in and HTML out.
+
+## Server host
+
+- `GET /todo` creates a page instance and redirects to `/todo?N` (as Wicket does), so reloads
+  keep that instance's state.
+- Each response bumps the page's render version (kept in `#mw-meta`, echoed back by htmx).
+  An event from an older render, e.g. a second tab on the same `/todo?3`, is ignored and the
+  whole page is re-sent to that tab, so stale clicks and inputs never touch the state.
+
+## WebAssembly host
+
+```js
+import createDemo from './demo_wasm.js';   // Emscripten MODULARIZE + EXPORT_ES6 output
+import { load } from './mw.js';
+
+const mw = await load(createDemo);
+const ui = mw.mount(document.querySelector('#todo'), 'todo', { optional: 'params' });
+ui.unmount();
+```
+
+- `mw.js` implements the htmx subset mywicked emits (`hx-post`, `hx-trigger` with
+  `[key=='…']`, `changed`, `delay:`, `hx-confirm`, out-of-band swaps). htmx is not loaded.
+- Events are synchronous calls into the module; no network.
+- Any number of UIs can be mounted per document. Widget ids are seeded by the root id, so
+  they never clash. All mounts share one `Session`.
+- `Page::invalidate()` schedules a re-render for changes outside events (timers, fetches).
+  The server host does not push yet, so there it is a no-op.
+- Widget CSS is scoped to `.mw-root` and derived from `currentColor`, so embedded UIs pick up
+  the site's font and colors. It is injected first, so site styles override it.
 
 ## State scopes
 
-- **Session**: `session().get<T>()`, shared across pages.
-- **Page**: members of a `Page` subclass, or the `S` of `mount<S>(path, view)`.
+- **Session**: `session().get<T>()`, shared across pages (server) or mounts (WebAssembly).
+- **Page**: members of a `Page` subclass, or the `S` of `mount<S>(name, view)`.
 - **Widget**: `ui.state<T>("key")` under the current ID scope; dropped once the widget stops rendering.
 
 ## IDs
 
 As in Dear ImGui: the label hashed with the enclosing `push_id()` / `region()` scopes.
-`"Edit##3"` shows "Edit"; `"Edit###x"` hashes only "x". Duplicate IDs in one scope throw.
-Use `push_id(item.id)` in loops; never rely on loop indices for lists that change.
+`"Edit##3"` shows "Edit"; `"Edit###x"` hashes only "x" (useful when a label changes).
+Duplicate IDs in one scope throw. Use `push_id(item.id)` in loops; never loop indices.
 
 ## Gotchas
 
@@ -67,15 +95,27 @@ Use `push_id(item.id)` in loops; never rely on loop indices for lists that chang
 
 ## Build
 
+Server:
+
 ```sh
 cmake -S . -B build && cmake --build build -j
 ./build/mw_tests
 ./build/demo          # http://127.0.0.1:8080
 ```
 
+WebAssembly (needs the [Emscripten SDK](https://emscripten.org/docs/getting_started/downloads.html)):
+
+```sh
+source ~/emsdk/emsdk_env.sh
+emcmake cmake -S . -B build-wasm -DCMAKE_BUILD_TYPE=MinSizeRel && cmake --build build-wasm -j
+ctest --test-dir build-wasm                # core tests under node
+python3 -m http.server -d build-wasm/web 8000   # http://127.0.0.1:8000
+```
+
 ## Known limitations
 
-- Two tabs on the same page instance stay consistent, but the first click after switching
-  tabs only resyncs that tab; it has to be repeated.
-- No page versioning for the back button, no CSRF token (relies on `SameSite=Lax`), in-memory sessions only.
-- htmx is loaded from unpkg (`Application::options.htmx_src`).
+- Server: two tabs on the same page instance stay consistent, but the first click after
+  switching tabs only resyncs that tab. No back-button page versions, no CSRF token (relies on
+  `SameSite=Lax`), in-memory sessions only, no server push for `invalidate()`.
+- WebAssembly: state lives in memory and is lost on reload (no persistence hook yet).
+- htmx is loaded from unpkg on the server (`Application::options.htmx_src`).

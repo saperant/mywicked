@@ -95,7 +95,9 @@ struct RegionOptions {
 
 class Ui {
 public:
-    Ui(Pass pass, const Event* event, std::string event_url, StateStore& store);
+    // `root_id` names the root element and seeds every widget id, so several
+    // UIs can share one document.
+    Ui(Pass pass, const Event* event, std::string event_url, StateStore& store, std::string root_id = "mw-root");
     Ui(const Ui&) = delete;
     Ui& operator=(const Ui&) = delete;
 

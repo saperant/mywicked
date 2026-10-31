@@ -172,8 +172,73 @@ static void test_widget_state_lifetime() {
     CHECK(app.store.size() == 1);
 }
 
+struct Counter {
+    int n = 0;
+};
+
+static void counter_view(mw::Ui& ui, Counter& c) {
+    ui.region("value", [&] { ui.textf("n={}", c.n); });
+    if (ui.button("+")) ++c.n;
+}
+
+static void test_page_runtime() {
+    mw::PageRegistry registry;
+    registry.mount<Counter>("counter", counter_view);
+    mw::Session session;
+    mw::PageRuntime rt((*registry.find("counter"))(), session, {.root_id = "app", .event_url = "/ev/"});
+
+    auto page = rt.render().html;
+    CHECK(contains(page, R"(<div id="app" class="mw-root")"));
+    CHECK(rt.version() == 1);
+
+    auto up = rt.handle({.target = id_before(page, ">+</button>")});
+    CHECK(contains(up.html, "n=1"));
+    CHECK(!contains(up.html, R"(id="app")"));
+    CHECK(rt.version() == 2);
+
+    auto resync = rt.resync().html;
+    CHECK(contains(resync, R"(<div id="app" class="mw-root")") && contains(resync, "hx-swap-oob"));
+}
+
+static void test_roots_have_distinct_ids() {
+    mw::Session session;
+    auto make = [&](std::string root) {
+        return mw::PageRuntime(std::make_unique<mw::StatePage<Counter>>(counter_view, "c"), session,
+                               {.root_id = std::move(root)});
+    };
+    auto a = make("a").render().html;
+    auto b = make("b").render().html;
+    CHECK(id_before(a, ">+</button>") != id_before(b, ">+</button>"));
+}
+
+class Ticker : public mw::Page {
+public:
+    void render(mw::Ui& ui) override { ui.textf("ticks={}", ticks); }
+    void tick() {
+        ++ticks;
+        invalidate();
+    }
+    int ticks = 0;
+};
+
+static void test_invalidate_refresh() {
+    mw::Session session;
+    auto page = std::make_unique<Ticker>();
+    auto* ticker = page.get();
+    mw::PageRuntime rt(std::move(page), session, {});
+    int calls = 0;
+    rt.on_invalidate([&] { ++calls; });
+    rt.render();
+    ticker->tick();
+    CHECK(calls == 1);
+    CHECK(contains(rt.refresh().html, "ticks=1"));
+}
+
 int main() {
     test_html();
+    test_page_runtime();
+    test_roots_have_distinct_ids();
+    test_invalidate_refresh();
     test_counter_sends_only_changed_region();
     test_input_binding();
     test_cleared_input_is_resent();
