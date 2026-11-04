@@ -58,7 +58,9 @@ protected:
     // Navigate the browser elsewhere once this event finishes.
     void redirect(std::string url) { redirect_ = std::move(url); }
     // Ask the host to re-render after state changed outside an event, e.g.
-    // from a timer. Supported by the WebAssembly host; a no-op on the server.
+    // from a timer or a background job. The server host pushes the changed
+    // regions over the page's event stream; it may be called from any thread
+    // there (the re-render itself runs under the session lock).
     void invalidate() {
         if (invalidate_) invalidate_();
     }
@@ -143,6 +145,10 @@ public:
 
     // Incremented by every update; lets hosts detect stale browser views.
     std::uint64_t version() const { return version_; }
+    // Whether a browser view at version `v` is current: it has seen the last
+    // render or event response. Pushed refreshes since then do not make it stale,
+    // so a click that crosses a push in flight is still applied.
+    bool current(std::uint64_t v) const { return v >= settled_ && v <= version_; }
     std::string title() const { return page_->title(); }
     const std::string& root_id() const { return opts_.root_id; }
 
@@ -156,6 +162,7 @@ private:
     StateStore store_;
     RegionTracker regions_;
     std::uint64_t version_ = 0;
+    std::uint64_t settled_ = 0;  // version_ after the last render, event or resync
 };
 
 // Widget styles shared by every host. Scoped under .mw-root and derived from

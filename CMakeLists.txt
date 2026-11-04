@@ -47,12 +47,17 @@ else()
   target_link_libraries(mw_server PUBLIC mw_core Threads::Threads PRIVATE httplib::httplib)
   target_compile_options(mw_server PRIVATE -Wall -Wextra -Wpedantic)
 
-  add_executable(demo examples/demo_server.cpp)
-  target_link_libraries(demo PRIVATE mw_server)
+  if(PROJECT_IS_TOP_LEVEL)
+    add_executable(demo examples/demo_server.cpp)
+    target_link_libraries(demo PRIVATE mw_server)
+  endif()
 endif()
 
 # Core tests; under Emscripten they run in node via CMAKE_CROSSCOMPILING_EMULATOR.
-enable_testing()
-add_executable(mw_tests tests/tests.cpp)
-target_link_libraries(mw_tests PRIVATE mw_core)
-add_test(NAME mw_tests COMMAND mw_tests)
+# Examples and tests only when mywicked is built on its own, not when embedded.
+if(PROJECT_IS_TOP_LEVEL)
+  enable_testing()
+  add_executable(mw_tests tests/tests.cpp)
+  target_link_libraries(mw_tests PRIVATE mw_core)
+  add_test(NAME mw_tests COMMAND mw_tests)
+endif()

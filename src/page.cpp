@@ -43,11 +43,15 @@ PageRuntime::Update PageRuntime::run(const Event* ev, bool dispatch,
 }
 
 PageRuntime::Update PageRuntime::render() {
-    return run(nullptr, false, [&](const Ui& ui) { return regions_.full(ui); });
+    auto up = run(nullptr, false, [&](const Ui& ui) { return regions_.full(ui); });
+    settled_ = version_;
+    return up;
 }
 
 PageRuntime::Update PageRuntime::handle(const Event& ev) {
-    return run(&ev, true, [&](const Ui& ui) { return regions_.delta(ui); });
+    auto up = run(&ev, true, [&](const Ui& ui) { return regions_.delta(ui); });
+    settled_ = version_;
+    return up;
 }
 
 PageRuntime::Update PageRuntime::refresh() {
@@ -55,7 +59,9 @@ PageRuntime::Update PageRuntime::refresh() {
 }
 
 PageRuntime::Update PageRuntime::resync() {
-    return run(nullptr, false, [&](const Ui& ui) { return regions_.full(ui, true); });
+    auto up = run(nullptr, false, [&](const Ui& ui) { return regions_.full(ui, true); });
+    settled_ = version_;
+    return up;
 }
 
 std::string_view default_css() {

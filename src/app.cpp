@@ -4,6 +4,7 @@
 
 #include <cctype>
 #include <charconv>
+#include <condition_variable>
 #include <iostream>
 #include <mutex>
 #include <optional>
@@ -34,6 +35,34 @@ constexpr std::string_view kJs = R"js(
   document.addEventListener('htmx:oobAfterSwap', syncTitle);
   // Tell the server which render this DOM came from.
   document.addEventListener('htmx:configRequest', (e) => { const m = meta(); if (m) e.detail.parameters['_mw_v'] = m.dataset.version; });
+  // Server push: Page::invalidate() sends the changed regions over an event stream.
+  // They are out-of-band fragments, applied like htmx applies them, keeping focus
+  // and the caret of an input that is replaced.
+  const apply = (html) => {
+    const t = document.createElement('template');
+    t.innerHTML = html;
+    for (const el of [...t.content.children]) {
+      const cur = el.id && document.getElementById(el.id);
+      if (!cur) continue;
+      el.removeAttribute('hx-swap-oob');
+      const active = document.activeElement;
+      const keep = active && active.id && cur.contains(active)
+        ? { id: active.id, start: active.selectionStart, end: active.selectionEnd } : null;
+      cur.replaceWith(el);
+      if (window.htmx) htmx.process(el);
+      if (keep) {
+        const again = document.getElementById(keep.id);
+        if (again) { again.focus(); try { again.setSelectionRange(keep.start, keep.end); } catch (_) {} }
+      }
+    }
+    syncTitle();
+  };
+  const m = meta();
+  if (m && m.dataset.events && window.EventSource) {
+    const es = new EventSource(m.dataset.events);
+    es.addEventListener('mw', (e) => apply(e.data));
+    es.addEventListener('gone', () => es.close());
+  }
   document.addEventListener('htmx:responseError', (e) => {
     let box = document.getElementById('mw-error');
     if (!box) { box = document.createElement('pre'); box.id = 'mw-error'; box.onclick = () => box.remove(); document.body.append(box); }
@@ -42,10 +71,27 @@ constexpr std::string_view kJs = R"js(
 })();
 )js";
 
+// Invalidation from any thread, waited on by the page's event stream.
+struct Push {
+    std::mutex mtx;
+    std::condition_variable cv;
+    bool dirty = false;
+    std::uint64_t stream = 0;  // the connected stream; a newer one replaces it
+
+    void poke() {
+        {
+            std::lock_guard lock(mtx);
+            dirty = true;
+        }
+        cv.notify_all();
+    }
+};
+
 struct PageSlot {
     std::unique_ptr<PageRuntime> runtime;
     std::string mount;
     std::uint64_t last_used = 0;
+    std::shared_ptr<Push> push = std::make_shared<Push>();
 };
 
 struct SessionEntry {
@@ -100,12 +146,26 @@ std::optional<int> parse_int(std::string_view s) {
 
 std::string event_url(int page_id) { return std::format("/_mw/{}/", page_id); }
 
-// Carries the title and render version outside #mw-root, so it can be
-// swapped without touching the page's regions.
-html::Node meta_node(std::string_view title, std::uint64_t version) {
+// Carries the title, render version and event stream outside #mw-root, so it
+// can be swapped without touching the page's regions.
+html::Node meta_node(std::string_view title, std::uint64_t version, int page_id) {
     using namespace html;
     return div(id("mw-meta"), flag("hidden"), attr("data-title", std::string(title)),
-               attr("data-version", std::to_string(version)));
+               attr("data-version", std::to_string(version)),
+               attr("data-events", std::format("/_mw/{}/events", page_id)));
+}
+
+// One server-sent event; every line of the payload becomes a data: line.
+std::string sse(std::string_view event, std::string_view data) {
+    std::string out = std::format("event: {}\n", event);
+    while (!data.empty()) {
+        auto nl = data.find('\n');
+        out += "data: ";
+        out += data.substr(0, nl);
+        out += '\n';
+        data = nl == std::string_view::npos ? std::string_view() : data.substr(nl + 1);
+    }
+    return out + "\n";
 }
 
 }  // namespace
@@ -115,6 +175,7 @@ struct Application::Impl {
 
     Application& app;
     std::string css;
+    std::string scripts;
 
     std::mutex mtx;
     std::unordered_map<std::string, std::shared_ptr<SessionEntry>> sessions;
@@ -151,13 +212,15 @@ struct Application::Impl {
         }
     }
 
-    std::string document(std::string_view title, const std::string& root_html, std::uint64_t version = 0) const {
+    std::string document(std::string_view title, const std::string& root_html, std::uint64_t version = 0,
+                         int page_id = 0) const {
         using namespace html;
         auto doc = el("html", attr("lang", "en"),
                       el("head", el("meta", attr("charset", "utf-8")),
                          el("meta", name("viewport"), attr("content", "width=device-width, initial-scale=1")),
                          el("title", title), el("script", attr("src", app.options.htmx_src)), el("style", css)),
-                      el("body", raw(root_html), meta_node(title, version), el("script", std::string(kJs))));
+                      el("body", raw(root_html), meta_node(title, version, page_id), el("script", std::string(kJs)),
+                         el("script", raw(scripts))));
         return "<!doctype html>" + to_string(doc);
     }
 
@@ -179,11 +242,13 @@ struct Application::Impl {
         }
 
         PageRuntime* runtime = nullptr;
+        int runtime_id = 0;
         if (page_id) {
             auto it = entry->pages.find(*page_id);
             if (it != entry->pages.end() && it->second.mount == path) {
                 it->second.last_used = ++entry->tick;
                 runtime = it->second.runtime.get();
+                runtime_id = *page_id;
             }
         }
 
@@ -192,8 +257,10 @@ struct Application::Impl {
             auto url = std::format("{}?{}", path, id);
             for (const auto& [k, v] : params) url += std::format("&{}={}", url_encode(k), url_encode(v));
             PageRuntime::Options opts{.event_url = event_url(id), .params = std::move(params)};
-            entry->pages[id] = {std::make_unique<PageRuntime>(factory(), entry->session, std::move(opts)), path,
-                                ++entry->tick};
+            PageSlot slot{std::make_unique<PageRuntime>(factory(), entry->session, std::move(opts)), path,
+                          ++entry->tick};
+            slot.runtime->on_invalidate([push = slot.push] { push->poke(); });
+            entry->pages[id] = std::move(slot);
             evict_pages(*entry);
             res.set_redirect(url);
             return;
@@ -205,7 +272,8 @@ struct Application::Impl {
             return;
         }
         res.set_header("Cache-Control", "no-store");
-        res.set_content(document(runtime->title(), up.html, runtime->version()), "text/html; charset=utf-8");
+        res.set_content(document(runtime->title(), up.html, runtime->version(), runtime_id),
+                        "text/html; charset=utf-8");
     }
 
     // POST /_mw/<page>/<widget>: run the event, send changed regions.
@@ -234,16 +302,77 @@ struct Application::Impl {
         // drawn, so the event may refer to UI that is gone and the tracker no
         // longer knows what this tab shows. Drop the event and resync instead.
         auto v = ev.values.find("_mw_v");
-        bool stale = v == ev.values.end() || v->second != std::to_string(runtime.version());
+        std::uint64_t seen = 0;
+        bool stale = v == ev.values.end() || std::from_chars(v->second.data(), v->second.data() + v->second.size(), seen).ec != std::errc() ||
+                     !runtime.current(seen);
 
         auto up = stale ? runtime.resync() : runtime.handle(ev);
         if (!up.redirect.empty()) {
             res.set_header("HX-Redirect", up.redirect);
             return;
         }
-        auto meta = meta_node(runtime.title(), runtime.version());
+        auto meta = meta_node(runtime.title(), runtime.version(), *page_id);
         meta.set(html::hx::swap_oob());
         res.set_content(up.html + html::to_string(meta), "text/html; charset=utf-8");
+    }
+
+    // GET /_mw/<page>/events: pushes what invalidate() changed. One stream per page
+    // instance; a newer one (a reload, another tab) ends the older.
+    void handle_events(const httplib::Request& req, httplib::Response& res) {
+        auto page_id = parse_int(req.matches[1].str());
+        auto entry = find_session(req);
+        std::shared_ptr<Push> push;
+        if (entry && page_id) {
+            std::lock_guard lock(entry->mtx);
+            if (auto it = entry->pages.find(*page_id); it != entry->pages.end()) push = it->second.push;
+        }
+        if (!push) {  // the page expired: tell the browser to stop reconnecting
+            res.set_content(sse("gone", ""), "text/event-stream");
+            return;
+        }
+        std::uint64_t mine;
+        {
+            std::lock_guard lock(push->mtx);
+            mine = ++push->stream;
+        }
+        push->cv.notify_all();
+        res.set_header("Cache-Control", "no-store");
+        res.set_header("X-Accel-Buffering", "no");
+        int id = *page_id;
+        res.set_chunked_content_provider("text/event-stream", [this, entry, push, mine, id](size_t, httplib::DataSink& sink) {
+            {
+                std::unique_lock lock(push->mtx);
+                push->cv.wait_for(lock, std::chrono::seconds(15), [&] { return push->dirty || push->stream != mine; });
+                if (push->stream != mine) return false;
+                if (!push->dirty) return sink.write(": keepalive\n\n", 13);
+                push->dirty = false;
+            }
+            std::string out;
+            {
+                std::lock_guard lock(entry->mtx);
+                auto it = entry->pages.find(id);
+                if (it == entry->pages.end()) {
+                    out = sse("gone", "");
+                    sink.write(out.data(), out.size());
+                    return false;
+                }
+                auto up = guarded_refresh(*it->second.runtime);
+                if (up.empty()) return true;
+                auto meta = meta_node(it->second.runtime->title(), it->second.runtime->version(), id);
+                meta.set(html::hx::swap_oob());
+                out = sse("mw", up + html::to_string(meta));
+            }
+            return sink.write(out.data(), out.size());
+        });
+    }
+
+    static std::string guarded_refresh(PageRuntime& runtime) {
+        try {
+            return runtime.refresh().html;
+        } catch (const std::exception& e) {
+            std::cerr << "mywicked: refresh: " << e.what() << '\n';
+            return {};
+        }
     }
 
     template <class F>
@@ -267,13 +396,20 @@ Application::~Application() = default;
 
 void Application::add_css(std::string_view css) { impl_->css += css; }
 
+void Application::add_script(std::string_view js) { impl_->scripts += js; }
+
 void Application::listen(const std::string& host, int port) {
     httplib::Server server;
+    // Every open page holds a thread for its event stream.
+    server.new_task_queue = [] { return new httplib::ThreadPool(64); };
     for (const auto& [path, factory] : pages()) {
         server.Get(path, [this, path, factory](const httplib::Request& req, httplib::Response& res) {
             impl_->guarded(res, false, [&] { impl_->handle_get(path, factory, req, res); });
         });
     }
+    server.Get(R"(/_mw/(\d+)/events)", [this](const httplib::Request& req, httplib::Response& res) {
+        impl_->handle_events(req, res);
+    });
     server.Post(R"(/_mw/(\d+)/([\w-]+))", [this](const httplib::Request& req, httplib::Response& res) {
         impl_->guarded(res, true, [&] { impl_->handle_event(req, res); });
     });

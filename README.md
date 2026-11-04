@@ -53,6 +53,12 @@ Hosts only move events in and HTML out.
 - Each response bumps the page's render version (kept in `#mw-meta`, echoed back by htmx).
   An event from an older render, e.g. a second tab on the same `/todo?3`, is ignored and the
   whole page is re-sent to that tab, so stale clicks and inputs never touch the state.
+- Server push: `Page::invalidate()`, from any thread (a timer, a background job), re-renders
+  under the session lock and sends the changed regions over the page instance's event stream
+  (`GET /_mw/<N>/events`, server-sent events, opened by the page's script). Pushes do not make
+  the browser's view stale: a click that crosses one in flight is still applied
+  (`PageRuntime::current`). One stream per page instance; a newer one (a reload) ends the older.
+- `Application::add_css()` and `add_script()` extend every page.
 
 ## WebAssembly host
 
@@ -71,7 +77,6 @@ ui.unmount();
 - Any number of UIs can be mounted per document. Widget ids are seeded by the root id, so
   they never clash. All mounts share one `Session`.
 - `Page::invalidate()` schedules a re-render for changes outside events (timers, fetches).
-  The server host does not push yet, so there it is a no-op.
 - Widget CSS is scoped to `.mw-root` and derived from `currentColor`, so embedded UIs pick up
   the site's font and colors. It is injected first, so site styles override it.
 
@@ -86,6 +91,11 @@ ui.unmount();
 As in Dear ImGui: the label hashed with the enclosing `push_id()` / `region()` scopes.
 `"Edit##3"` shows "Edit"; `"Edit###x"` hashes only "x" (useful when a label changes).
 Duplicate IDs in one scope throw. Use `push_id(item.id)` in loops; never loop indices.
+`region(name, body, {.scope = false})` opens no scope, so widgets keep their ids when regions
+are added or moved around them (for views generated from data, whose shape changes).
+
+Any element can fire like a button: `if (ui.action("row-7", tr)) ...` gives it an id and an
+`hx-post`; `ui.value("name")` reads what the event carried (inputs, `hx-vals`).
 
 ## Gotchas
 
@@ -116,6 +126,8 @@ python3 -m http.server -d build-wasm/web 8000   # http://127.0.0.1:8000
 
 - Server: two tabs on the same page instance stay consistent, but the first click after
   switching tabs only resyncs that tab. No back-button page versions, no CSRF token (relies on
-  `SameSite=Lax`), in-memory sessions only, no server push for `invalidate()`.
+  `SameSite=Lax`), in-memory sessions only. Server push has one event stream per page
+  instance, so a second tab on it gets no pushes (its next click resyncs it). Every open page
+  holds a server thread for its stream (the pool has 64).
 - WebAssembly: state lives in memory and is lost on reload (no persistence hook yet).
 - htmx is loaded from unpkg on the server (`Application::options.htmx_src`).

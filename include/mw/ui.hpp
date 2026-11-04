@@ -91,6 +91,10 @@ struct InputOptions {
 struct RegionOptions {
     std::string tag = "div";
     std::string cls;
+    // Open an ID scope named after the region (the default). Without one, the
+    // widgets inside keep the ids they would have outside it, so they survive
+    // regions being added or moved around them.
+    bool scope = true;
 };
 
 class Ui {
@@ -149,6 +153,11 @@ public:
     void heading(std::string_view s, int level = 2);
 
     bool button(std::string_view label, const ButtonOptions& opts = {});
+    // Makes any element post an event when clicked (a table row, an icon), like a
+    // button. `key` is its id part. Returns true in the Dispatch pass when it fired.
+    bool action(std::string_view key, html::Node& node);
+    // A value the browser sent with this event (an input, or hx-vals), or nullptr.
+    const std::string* value(std::string_view name) const;
     bool input_text(std::string_view label, std::string& value, const InputOptions& opts = {});
     bool checkbox(std::string_view label, bool& value);
 
@@ -167,7 +176,8 @@ public:
         el("section", {html::cls("mw-card")}, std::forward<F>(body));
     }
 
-    // A separately updatable fragment. Also opens an ID scope named `name`.
+    // A separately updatable fragment. Also opens an ID scope named `name`
+    // unless opts.scope is false.
     template <class F>
     void region(std::string_view name, F&& body, const RegionOptions& opts = {}) {
         auto h = claim(name, "region");
@@ -176,9 +186,13 @@ public:
         n.set(html::flag("data-mw-region"));
         if (!opts.cls.empty()) n.set(html::cls(opts.cls));
         open_regions_.push_back(*n.get("id"));
-        seeds_.push_back(h);
-        IdScope scope(*this);
-        container(std::move(n), std::forward<F>(body));
+        if (opts.scope) {
+            seeds_.push_back(h);
+            IdScope scope(*this);
+            container(std::move(n), std::forward<F>(body));
+        } else {
+            container(std::move(n), std::forward<F>(body));
+        }
         open_regions_.pop_back();
     }
 

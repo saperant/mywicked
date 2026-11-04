@@ -234,8 +234,62 @@ static void test_invalidate_refresh() {
     CHECK(contains(rt.refresh().html, "ticks=1"));
 }
 
+static void test_pushes_keep_views_current() {
+    mw::Session session;
+    auto page = std::make_unique<Ticker>();
+    auto* ticker = page.get();
+    mw::PageRuntime rt(std::move(page), session, {});
+    rt.render();
+    auto seen = rt.version();  // what the browser shows
+    ticker->tick();
+    rt.refresh();  // pushed
+    CHECK(rt.version() > seen);
+    CHECK(rt.current(seen));           // a click that crossed the push is not stale
+    CHECK(rt.current(rt.version()));   // nor one after it
+    rt.resync();                       // an event response settles the view
+    CHECK(!rt.current(seen));          // an older view now is stale
+}
+
+static void test_action_and_value() {
+    int clicks = 0;
+    std::string with;
+    Harness app{[&](mw::Ui& ui) {
+        auto row = h::el("tr", h::td("a row"));
+        if (ui.action("row-1", row)) {
+            ++clicks;
+            if (auto v = ui.value("shift")) with = *v;
+        }
+        ui.add(std::move(row));
+    }};
+    auto page = app.open();
+    CHECK(contains(page, "<tr id=\""));
+    CHECK(contains(page, "hx-post=\"/ev/w"));
+    auto id = id_before(page, "><td>a row");
+    app.fire({.target = id, .values = {{"shift", "true"}}});
+    CHECK(clicks == 1);
+    CHECK(with == "true");
+    app.fire({.target = "other"});
+    CHECK(clicks == 1);
+}
+
+static void test_unscoped_regions_keep_widget_ids() {
+    bool wrap = false;
+    Harness app{[&](mw::Ui& ui) {
+        auto body = [&] { ui.button("Go###go"); };
+        if (wrap) ui.region("outer", body, {.scope = false});
+        else body();
+    }};
+    auto plain = id_before(app.open(), ">Go</button>");
+    wrap = true;
+    auto wrapped = id_before(app.open(), ">Go</button>");
+    CHECK(plain == wrapped);
+}
+
 int main() {
     test_html();
+    test_unscoped_regions_keep_widget_ids();
+    test_pushes_keep_views_current();
+    test_action_and_value();
     test_page_runtime();
     test_roots_have_distinct_ids();
     test_invalidate_refresh();

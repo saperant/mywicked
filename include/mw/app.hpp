@@ -35,6 +35,8 @@ public:
 
     // Appended to the built-in stylesheet on every page.
     void add_css(std::string_view css);
+    // Run on every page after the built-in script.
+    void add_script(std::string_view js);
 
     // Serves until the process is stopped.
     void listen(const std::string& host, int port);

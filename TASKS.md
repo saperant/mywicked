@@ -10,15 +10,10 @@ State lives in WASM memory and is lost on reload.
   restore before the first render; save after each event / refresh, debounced.
 - Decide whether widget state (`StateStore`, e.g. todo "editing" flags) is persisted or reset.
 
-### Server push for `invalidate()`
-`Page::invalidate()` is a no-op on the server host.
-- Server-sent events endpoint per page instance (e.g. `GET /_mw/<page>/events`).
-- On invalidate: run `PageRuntime::refresh()` under the session lock and push the fragments
-  plus the `#mw-meta` version; htmx side via the SSE extension or a small `EventSource` hook.
-- Needs a thread-safe way to invalidate from outside a request (timers, background jobs):
-  post work to the session instead of touching page state directly.
-
 ## Later
+
+- Server push: one stream per page instance; several (fan-out per tab) and fewer threads
+  (an event loop instead of a thread per stream).
 
 - Server: page versions for the back button (Wicket-style `?N.M`), instead of always
   rendering the latest state.

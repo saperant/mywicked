@@ -117,6 +117,15 @@ bool Ui::button(std::string_view label, const ButtonOptions& opts) {
     return fired(id);
 }
 
+bool Ui::action(std::string_view key, html::Node& node) {
+    auto id = dom_id('w', claim(key, "action"));
+    node.set(html::id(id));
+    node.set(html::hx::post(event_url_ + id));
+    return fired(id);
+}
+
+const std::string* Ui::value(std::string_view name) const { return client_value(std::string(name)); }
+
 bool Ui::input_text(std::string_view label, std::string& value, const InputOptions& opts) {
     auto [visible, id_part] = parse_label(label);
     auto id = dom_id('w', claim(id_part, "input"));
