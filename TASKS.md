@@ -18,7 +18,7 @@ State lives in WASM memory and is lost on reload.
 - Server: page versions for the back button (Wicket-style `?N.M`), instead of always
   rendering the latest state.
 - Server: CSRF token on event posts (currently relies on `SameSite=Lax`).
-- Server: pluggable session storage (in-memory only today); serve htmx locally instead of unpkg.
+- Server: pluggable session storage (in-memory only today) (htmx can be served locally: `Application::serve`).
 - Server: the first click after switching tabs on the same page instance only resyncs that tab.
 - More widgets: select, textarea, radio group, number input, links, tables/lists helpers.
 - Async data loading pattern for views (fetch → state → `invalidate()`), shared by both hosts.

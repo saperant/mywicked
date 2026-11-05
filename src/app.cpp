@@ -176,6 +176,10 @@ struct Application::Impl {
     Application& app;
     std::string css;
     std::string scripts;
+    struct Asset {
+        std::string path, body, type;
+    };
+    std::vector<Asset> assets;
 
     std::mutex mtx;
     std::unordered_map<std::string, std::shared_ptr<SessionEntry>> sessions;
@@ -398,6 +402,10 @@ void Application::add_css(std::string_view css) { impl_->css += css; }
 
 void Application::add_script(std::string_view js) { impl_->scripts += js; }
 
+void Application::serve(std::string path, std::string body, std::string content_type) {
+    impl_->assets.push_back({std::move(path), std::move(body), std::move(content_type)});
+}
+
 void Application::listen(const std::string& host, int port) {
     httplib::Server server;
     // Every open page holds a thread for its event stream.
@@ -405,6 +413,12 @@ void Application::listen(const std::string& host, int port) {
     for (const auto& [path, factory] : pages()) {
         server.Get(path, [this, path, factory](const httplib::Request& req, httplib::Response& res) {
             impl_->guarded(res, false, [&] { impl_->handle_get(path, factory, req, res); });
+        });
+    }
+    for (const auto& a : impl_->assets) {
+        server.Get(a.path, [&a](const httplib::Request&, httplib::Response& res) {
+            res.set_header("Cache-Control", "public, max-age=31536000, immutable");
+            res.set_content(a.body, a.type);
         });
     }
     server.Get(R"(/_mw/(\d+)/events)", [this](const httplib::Request& req, httplib::Response& res) {

@@ -130,4 +130,5 @@ python3 -m http.server -d build-wasm/web 8000   # http://127.0.0.1:8000
   instance, so a second tab on it gets no pushes (its next click resyncs it). Every open page
   holds a server thread for its stream (the pool has 64).
 - WebAssembly: state lives in memory and is lost on reload (no persistence hook yet).
-- htmx is loaded from unpkg on the server (`Application::options.htmx_src`).
+- htmx is loaded from unpkg on the server by default (`Application::options.htmx_src`);
+  `Application::serve(path, body, type)` serves a copy of it (or any fixed file) instead.
