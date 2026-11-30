@@ -15,10 +15,38 @@
 #include "mw/page.hpp"
 
 #include <chrono>
+#include <functional>
 #include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace mw {
+
+// A plain HTTP request for route() handlers (JSON APIs, health checks, files).
+struct HttpRequest {
+    std::string method;
+    std::string path;
+    Params query;                      // query string and urlencoded form fields
+    std::vector<std::string> matches;  // regex groups of the route pattern; [0] is the whole path
+    std::string body;
+    RequestInfo info;                  // cookies, client address
+    std::vector<std::pair<std::string, std::string>> headers;
+
+    // First header with this name (case-insensitive), or "".
+    std::string header(std::string_view name) const;
+    std::string param(std::string_view name) const;
+};
+
+struct HttpResponse {
+    int status = 200;
+    std::string body;
+    std::string content_type = "text/plain; charset=utf-8";
+    std::vector<std::pair<std::string, std::string>> headers;
+    std::vector<Cookie> cookies;
+};
+
+using RouteHandler = std::function<void(const HttpRequest&, HttpResponse&)>;
 
 class Application : public PageRegistry {
 public:
@@ -27,6 +55,12 @@ public:
         std::chrono::minutes session_timeout{30};
         // Where pages load htmx from. To work offline, serve() a copy and point this at it.
         std::string htmx_src = "https://unpkg.com/htmx.org@2.0.4/dist/htmx.min.js";
+        // Server threads. Every open page holds one for its event stream.
+        std::size_t threads = 64;
+        // Take the client address from X-Forwarded-For (behind a reverse proxy).
+        bool trust_forwarded_for = false;
+        // Extra markup for every page's <head> (meta tags, icons, fonts).
+        std::string head_html;
     };
 
     Application();
@@ -42,8 +76,15 @@ public:
     // the path a version, as "/_mw/htmx-2.0.4.min.js".
     void serve(std::string path, std::string body, std::string content_type);
 
-    // Serves until the process is stopped.
+    // A handler outside the page machinery. `method` is GET, POST, PUT, PATCH or
+    // DELETE; `pattern` is a regex matched against the whole path, its groups
+    // land in HttpRequest::matches. Routes are matched before pages.
+    void route(std::string method, std::string pattern, RouteHandler handler);
+
+    // Serves until stop() is called or the process ends.
     void listen(const std::string& host, int port);
+    // Makes listen() return. Callable from any thread.
+    void stop();
 
     Options options;
 

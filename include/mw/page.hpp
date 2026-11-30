@@ -41,6 +41,28 @@ private:
 
 using Params = std::map<std::string, std::string, std::less<>>;
 
+// What the host knows about the request behind the current render or event.
+// Pushed refreshes (Page::invalidate()) see the last request's info.
+struct RequestInfo {
+    Params cookies;
+    std::string remote_addr;
+};
+
+// A cookie for the host to set on the response (ignored by hosts without cookies).
+struct Cookie {
+    std::string name;
+    std::string value;
+    // Seconds; negative: a browser-session cookie; 0: delete it.
+    long long max_age = -1;
+    std::string path = "/";
+    bool http_only = true;
+    bool secure = false;
+    std::string same_site = "Lax";
+};
+
+// The Set-Cookie header value for `c`.
+std::string set_cookie_header(const Cookie& c);
+
 class Page {
 public:
     virtual ~Page() = default;
@@ -57,6 +79,14 @@ protected:
     std::string param(std::string_view name) const;
     // Navigate the browser elsewhere once this event finishes.
     void redirect(std::string url) { redirect_ = std::move(url); }
+    // A cookie the current request carried, or "" (available from on_init on).
+    std::string cookie(std::string_view name) const;
+    // The client's address as the host sees it.
+    const std::string& remote_addr() const { return request_->remote_addr; }
+    // Sent with this event's response, also when the event redirects. Call it
+    // in the dispatch pass (inside `if (ui.button(...))`); cookies set during
+    // on_init or a pushed refresh have no response to travel with and are dropped.
+    void set_cookie(Cookie c) { cookies_.push_back(std::move(c)); }
     // Ask the host to re-render after state changed outside an event, e.g.
     // from a timer or a background job. The server host pushes the changed
     // regions over the page's event stream; it may be called from any thread
@@ -72,6 +102,8 @@ private:
     Params params_;
     std::string redirect_;
     std::function<void()> invalidate_;
+    const RequestInfo* request_ = nullptr;
+    std::vector<Cookie> cookies_;
 };
 
 // A page made of a plain state struct and a view function.
@@ -125,14 +157,19 @@ public:
         std::string root_id = "mw-root";
         std::string event_url;  // widgets post to event_url + widget id
         Params params;
+        RequestInfo request;    // seen by on_init
     };
 
     struct Update {
-        std::string html;      // a full root or out-of-band fragments
-        std::string redirect;  // non-empty: navigate here instead
+        std::string html;             // a full root or out-of-band fragments
+        std::string redirect;         // non-empty: navigate here instead
+        std::vector<Cookie> cookies;  // for the host to set on the response
     };
 
     PageRuntime(std::unique_ptr<Page> page, Session& session, Options opts);
+
+    // The request behind the next render() / handle(); hosts call it first.
+    void set_request(RequestInfo info) { opts_.request = std::move(info); }
 
     // Full root for a fresh browser view; resets region tracking.
     Update render();

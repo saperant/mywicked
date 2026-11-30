@@ -7,6 +7,20 @@ std::string Page::param(std::string_view name) const {
     return it == params_.end() ? std::string() : it->second;
 }
 
+std::string Page::cookie(std::string_view name) const {
+    auto it = request_->cookies.find(name);
+    return it == request_->cookies.end() ? std::string() : it->second;
+}
+
+std::string set_cookie_header(const Cookie& c) {
+    std::string out = std::format("{}={}; Path={}", c.name, c.value, c.path);
+    if (c.max_age >= 0) out += std::format("; Max-Age={}", c.max_age);
+    if (c.http_only) out += "; HttpOnly";
+    if (c.secure) out += "; Secure";
+    if (!c.same_site.empty()) out += "; SameSite=" + c.same_site;
+    return out;
+}
+
 const PageRegistry::Factory* PageRegistry::find(std::string_view name) const {
     for (const auto& [n, factory] : pages_) {
         if (n == name) return &factory;
@@ -20,12 +34,14 @@ PageRuntime::PageRuntime(std::unique_ptr<Page> page, Session& session, Options o
     : page_(std::move(page)), opts_(std::move(opts)) {
     page_->session_ = &session;
     page_->params_ = opts_.params;
+    page_->request_ = &opts_.request;
     page_->on_init();
 }
 
 PageRuntime::Update PageRuntime::run(const Event* ev, bool dispatch,
                                      const std::function<std::string(const Ui&)>& emit) {
     page_->redirect_.clear();
+    page_->cookies_.clear();
     if (dispatch) {
         Ui ui(Pass::Dispatch, ev, opts_.event_url, store_, opts_.root_id);
         page_->render(ui);
@@ -38,6 +54,8 @@ PageRuntime::Update PageRuntime::run(const Event* ev, bool dispatch,
         if (page_->redirect_.empty()) up.html = emit(ui);
     }
     up.redirect = page_->redirect_;
+    up.cookies = std::move(page_->cookies_);
+    page_->cookies_.clear();
     ++version_;
     return up;
 }
@@ -74,7 +92,7 @@ std::string_view default_css() {
 .mw-root :is(h1,h2,h3){margin:.25rem 0}
 .mw-root button{font:inherit;padding:.3rem .8rem;border:1px solid var(--mw-line);border-radius:6px;background:transparent;color:inherit;cursor:pointer}
 .mw-root button:hover{border-color:var(--mw-accent)}
-.mw-root input:not([type=checkbox]){font:inherit;padding:.3rem .6rem;border:1px solid var(--mw-line);border-radius:6px;background:transparent;color:inherit}
+.mw-root :is(input:not([type=checkbox]),select,textarea){font:inherit;padding:.3rem .6rem;border:1px solid var(--mw-line);border-radius:6px;background:transparent;color:inherit}
 .mw-field{display:flex;flex-direction:column;gap:.2rem}
 .mw-field>span{font-size:.85em;color:var(--mw-muted)}
 .mw-check{display:inline-flex;align-items:center;gap:.4rem}

@@ -1,6 +1,7 @@
 #include "mw/ui.hpp"
 
 #include <algorithm>
+#include <charconv>
 
 namespace mw {
 
@@ -171,6 +172,115 @@ bool Ui::checkbox(std::string_view label, bool& value) {
     add(html::label(html::cls("mw-check"), html::input(html::type("hidden"), html::name(id), html::value("0")),
                     std::move(box), visible));
     return changed;
+}
+
+bool Ui::select(std::string_view label, std::string& value, const std::vector<SelectOption>& options,
+                const SelectOptions& opts) {
+    auto [visible, id_part] = parse_label(label);
+    auto id = dom_id('w', claim(id_part, "select"));
+
+    bool changed = false;
+    if (auto v = dispatching() ? client_value(id) : nullptr) {
+        bool known = std::ranges::any_of(options, [&](const SelectOption& o) { return o.value == *v; });
+        if (known) {
+            changed = *v != value;
+            value = *v;
+        }
+    }
+    check_client_value(id, value);
+
+    auto sel = html::select(html::id(id), html::name(id));
+    if (opts.post_on_change) {
+        sel.set(html::hx::post(event_url_ + id));
+        sel.set(html::hx::trigger("change"));
+    }
+    if (opts.disabled) sel.set(html::disabled());
+    for (const auto& o : options) {
+        auto opt = html::option(html::value(o.value), o.label);
+        if (o.value == value) opt.set(html::flag("selected"));
+        sel.append(std::move(opt));
+    }
+    if (visible.empty()) {
+        add(std::move(sel));
+    } else {
+        add(html::label(html::cls("mw-field"), html::span(visible), std::move(sel)));
+    }
+    return changed;
+}
+
+bool Ui::input_number(std::string_view label, long long& value, const NumberOptions& opts) {
+    auto [visible, id_part] = parse_label(label);
+    auto id = dom_id('w', claim(id_part, "number"));
+
+    auto clamp = [&](long long v) {
+        if (opts.min) v = std::max(v, *opts.min);
+        if (opts.max) v = std::min(v, *opts.max);
+        return v;
+    };
+    bool changed = false;
+    if (auto v = dispatching() ? client_value(id) : nullptr) {
+        long long parsed = 0;
+        auto [end, ec] = std::from_chars(v->data(), v->data() + v->size(), parsed);
+        if (ec == std::errc() && end == v->data() + v->size()) {
+            parsed = clamp(parsed);
+            changed = parsed != value;
+            value = parsed;
+        }
+    }
+    check_client_value(id, std::to_string(value));
+
+    auto in = html::input(html::id(id), html::name(id), html::type("number"), html::value(std::to_string(value)),
+                          html::attr("step", std::to_string(opts.step)), html::attr("inputmode", "numeric"));
+    if (opts.min) in.set(html::attr("min", std::to_string(*opts.min)));
+    if (opts.max) in.set(html::attr("max", std::to_string(*opts.max)));
+    if (opts.post_on_change) {
+        in.set(html::hx::post(event_url_ + id));
+        in.set(html::hx::trigger("change"));
+    }
+    if (visible.empty()) {
+        add(std::move(in));
+    } else {
+        add(html::label(html::cls("mw-field"), html::span(visible), std::move(in)));
+    }
+    return changed;
+}
+
+bool Ui::input_number(std::string_view label, int& value, const NumberOptions& opts) {
+    long long v = value;
+    bool changed = input_number(label, v, opts);
+    value = static_cast<int>(v);
+    return changed;
+}
+
+bool Ui::textarea(std::string_view label, std::string& value, const TextAreaOptions& opts) {
+    auto [visible, id_part] = parse_label(label);
+    auto id = dom_id('w', claim(id_part, "textarea"));
+
+    bool changed = false;
+    if (auto v = dispatching() ? client_value(id) : nullptr) {
+        changed = *v != value;
+        value = *v;
+    }
+    check_client_value(id, value);
+
+    auto ta = html::textarea(html::id(id), html::name(id), html::attr("rows", std::to_string(opts.rows)), value);
+    if (!opts.placeholder.empty()) ta.set(html::placeholder(opts.placeholder));
+    if (!opts.trigger.empty()) {
+        ta.set(html::hx::post(event_url_ + id));
+        ta.set(html::hx::trigger(opts.trigger));
+    }
+    if (visible.empty()) {
+        add(std::move(ta));
+    } else {
+        add(html::label(html::cls("mw-field"), html::span(visible), std::move(ta)));
+    }
+    return changed;
+}
+
+void Ui::link(std::string_view text, std::string href, std::string_view cls) {
+    auto a = html::a(html::href(std::move(href)), text);
+    if (!cls.empty()) a.set(html::cls(std::string(cls)));
+    add(std::move(a));
 }
 
 // ---- RegionTracker ----------------------------------------------------------

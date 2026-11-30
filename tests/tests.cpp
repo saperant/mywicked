@@ -285,8 +285,91 @@ static void test_unscoped_regions_keep_widget_ids() {
     CHECK(plain == wrapped);
 }
 
+// DOM id of the element named by `name="..."` that follows `marker`.
+static std::string name_after(const std::string& html, std::string_view marker) {
+    auto pos = html.find(marker);
+    auto start = html.find(" name=\"", pos) + 7;
+    return html.substr(start, html.find('"', start) - start);
+}
+
+static void test_select() {
+    std::string v = "b";
+    Harness app{[&](mw::Ui& ui) { ui.select("Pick", v, {{"a", "A"}, {"b", "B"}}); }};
+    auto page = app.open();
+    CHECK(contains(page, R"(<option value="b" selected>B</option>)"));
+    CHECK(contains(page, R"(hx-trigger="change")"));
+    auto id = name_after(page, "<select");
+    app.fire({.target = id, .values = {{id, "a"}}});
+    CHECK(v == "a");
+    app.fire({.target = id, .values = {{id, "zzz"}}});  // not an option: ignored
+    CHECK(v == "a");
+}
+
+static void test_input_number() {
+    int v = 5;
+    Harness app{[&](mw::Ui& ui) { ui.input_number("N", v, {.min = 0, .max = 10}); }};
+    auto page = app.open();
+    CHECK(contains(page, R"(type="number" value="5")"));
+    auto id = name_after(page, "<input");
+    app.fire({.target = "x", .values = {{id, "42"}}});
+    CHECK(v == 10);  // clamped
+    app.fire({.target = "x", .values = {{id, "abc"}}});
+    CHECK(v == 10);  // ignored
+    auto out = app.fire({.target = "x", .values = {{id, "3"}}});
+    CHECK(v == 3);
+}
+
+static void test_textarea_and_link() {
+    std::string v = "a<b";
+    Harness app{[&](mw::Ui& ui) {
+        ui.textarea("##t", v);
+        ui.link("Home", "/home?x=1&y=2");
+    }};
+    auto page = app.open();
+    CHECK(contains(page, "a&lt;b</textarea>"));
+    CHECK(contains(page, R"(<a href="/home?x=1&amp;y=2">Home</a>)"));
+    auto id = name_after(page, "<textarea");
+    app.fire({.target = "x", .values = {{id, "new"}}});
+    CHECK(v == "new");
+}
+
+class CookiePage : public mw::Page {
+public:
+    void on_init() override { seen = cookie("token"); }
+    void render(mw::Ui& ui) override {
+        ui.textf("addr={}", remote_addr());
+        if (ui.button("Login")) {
+            set_cookie({.name = "token", .value = "abc", .max_age = 60});
+            redirect("/home");
+        }
+    }
+    std::string seen;
+};
+
+static void test_cookies() {
+    mw::Session session;
+    auto page = std::make_unique<CookiePage>();
+    auto* p = page.get();
+    mw::PageRuntime rt(std::move(page), session,
+                       {.event_url = "/ev/", .request = {.cookies = {{"token", "old"}}, .remote_addr = "1.2.3.4"}});
+    CHECK(p->seen == "old");
+    auto html = rt.render().html;
+    CHECK(contains(html, "addr=1.2.3.4"));
+    rt.set_request({.remote_addr = "5.6.7.8"});
+    auto up = rt.handle({.target = id_before(html, ">Login</button>")});
+    CHECK(up.redirect == "/home");
+    CHECK(up.cookies.size() == 1);
+    CHECK(mw::set_cookie_header(up.cookies.at(0)) == "token=abc; Path=/; Max-Age=60; HttpOnly; SameSite=Lax");
+    CHECK(rt.render().cookies.empty());
+    CHECK(contains(rt.render().html, "addr=5.6.7.8"));
+}
+
 int main() {
     test_html();
+    test_select();
+    test_input_number();
+    test_textarea_and_link();
+    test_cookies();
     test_unscoped_regions_keep_widget_ids();
     test_pushes_keep_views_current();
     test_action_and_value();

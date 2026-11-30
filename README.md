@@ -58,7 +58,13 @@ Hosts only move events in and HTML out.
   (`GET /_mw/<N>/events`, server-sent events, opened by the page's script). Pushes do not make
   the browser's view stale: a click that crosses one in flight is still applied
   (`PageRuntime::current`). One stream per page instance; a newer one (a reload) ends the older.
-- `Application::add_css()` and `add_script()` extend every page.
+- `Application::add_css()` and `add_script()` extend every page; `options.head_html` adds to `<head>`.
+- `Application::route(method, regex, handler)` serves plain HTTP (JSON APIs, health checks)
+  beside pages, with `HttpRequest` / `HttpResponse`; routes match before pages.
+- Pages see the request: `cookie(name)`, `remote_addr()` (from `X-Forwarded-For` with
+  `options.trust_forwarded_for`), and `set_cookie({...})` in the dispatch pass, sent with the
+  event's response even when it redirects (e.g. a login).
+- `Application::stop()` makes `listen()` return.
 
 ## WebAssembly host
 
@@ -93,6 +99,9 @@ As in Dear ImGui: the label hashed with the enclosing `push_id()` / `region()` s
 Duplicate IDs in one scope throw. Use `push_id(item.id)` in loops; never loop indices.
 `region(name, body, {.scope = false})` opens no scope, so widgets keep their ids when regions
 are added or moved around them (for views generated from data, whose shape changes).
+
+Widgets: `button`, `input_text`, `input_number` (clamped), `checkbox`, `select` (posts on
+change), `textarea`, `link`, `action` on any element.
 
 Any element can fire like a button: `if (ui.action("row-7", tr)) ...` gives it an id and an
 `hx-post`; `ui.value("name")` reads what the event carried (inputs, `hx-vals`).

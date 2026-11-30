@@ -18,7 +18,7 @@ class ServerTodoPage : public demo::TodoPage {
     }
 };
 
-int main() {
+int main(int argc, char** argv) {
     mw::Application app;
     app.add_css(demo::kCss);
     app.mount<demo::Counter>(
@@ -29,5 +29,10 @@ int main() {
         },
         "Counter");
     app.mount<ServerTodoPage>("/todo");
-    app.listen("127.0.0.1", 8080);
+    // Plain routes sit beside pages, for JSON APIs and health checks.
+    app.route("GET", R"(/api/hello/(\w+))", [](const mw::HttpRequest& req, mw::HttpResponse& res) {
+        res.content_type = "application/json";
+        res.body = std::format(R"({{"hello":"{}"}})", req.matches.at(1));
+    });
+    app.listen(argc > 1 ? argv[1] : "127.0.0.1", 8080);
 }

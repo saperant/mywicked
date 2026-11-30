@@ -25,7 +25,9 @@
 #include <format>
 #include <initializer_list>
 #include <memory>
+#include <optional>
 #include <stdexcept>
+#include <vector>
 #include <typeindex>
 #include <unordered_map>
 #include <unordered_set>
@@ -86,6 +88,32 @@ struct InputOptions {
     // one, the value simply travels with the next event on the page.
     std::string trigger;
     std::string type = "text";
+};
+
+struct SelectOption {
+    std::string value;
+    std::string label;
+};
+
+struct SelectOptions {
+    // Post as soon as the choice changes (the default); otherwise the value
+    // travels with the next event on the page.
+    bool post_on_change = true;
+    bool disabled = false;
+};
+
+struct NumberOptions {
+    std::optional<long long> min, max;
+    long long step = 1;
+    // Post when the value changes (on blur or arrow keys); otherwise the value
+    // travels with the next event on the page.
+    bool post_on_change = false;
+};
+
+struct TextAreaOptions {
+    std::string placeholder;
+    int rows = 4;
+    std::string trigger;  // as InputOptions::trigger
 };
 
 struct RegionOptions {
@@ -160,6 +188,17 @@ public:
     const std::string* value(std::string_view name) const;
     bool input_text(std::string_view label, std::string& value, const InputOptions& opts = {});
     bool checkbox(std::string_view label, bool& value);
+    // A drop-down. Returns true when the browser sent a different value; a value
+    // that is not among `options` is ignored.
+    bool select(std::string_view label, std::string& value, const std::vector<SelectOption>& options,
+                const SelectOptions& opts = {});
+    // A whole-number input, clamped to [min, max]; unparsable input is ignored.
+    // Returns true when the value changed.
+    bool input_number(std::string_view label, long long& value, const NumberOptions& opts = {});
+    bool input_number(std::string_view label, int& value, const NumberOptions& opts = {});
+    bool textarea(std::string_view label, std::string& value, const TextAreaOptions& opts = {});
+    // A plain link (navigation, not an event).
+    void link(std::string_view text, std::string href, std::string_view cls = {});
 
     // ---- Layout -------------------------------------------------------------
 

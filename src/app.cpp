@@ -125,6 +125,27 @@ std::string cookie_value(const httplib::Request& req, std::string_view name) {
     return {};
 }
 
+Params all_cookies(const httplib::Request& req) {
+    Params out;
+    auto header = req.get_header_value("Cookie");
+    std::string_view rest = header;
+    while (!rest.empty()) {
+        auto semi = rest.find(';');
+        auto part = rest.substr(0, semi);
+        rest = semi == std::string_view::npos ? std::string_view() : rest.substr(semi + 1);
+        while (!part.empty() && part.front() == ' ') part.remove_prefix(1);
+        auto eq = part.find('=');
+        if (eq == std::string_view::npos || eq == 0) continue;
+        out.emplace(std::string(part.substr(0, eq)), std::string(part.substr(eq + 1)));
+    }
+    return out;
+}
+
+void add_cookies(httplib::Response& res, const std::vector<Cookie>& cookies) {
+    // Several headers of one name are allowed; httplib keeps them all.
+    for (const auto& c : cookies) res.headers.emplace("Set-Cookie", set_cookie_header(c));
+}
+
 std::string url_encode(std::string_view s) {
     std::string out;
     for (unsigned char c : s) {
@@ -181,8 +202,48 @@ struct Application::Impl {
     };
     std::vector<Asset> assets;
 
+    struct Route {
+        std::string method, pattern;
+        RouteHandler handler;
+    };
+    std::vector<Route> routes;
+
+    std::mutex server_mtx;
+    httplib::Server* server = nullptr;
+    bool stopping = false;
+
     std::mutex mtx;
     std::unordered_map<std::string, std::shared_ptr<SessionEntry>> sessions;
+
+    RequestInfo request_info(const httplib::Request& req) const {
+        RequestInfo info{all_cookies(req), req.remote_addr};
+        if (app.options.trust_forwarded_for) {
+            auto fwd = req.get_header_value("X-Forwarded-For");
+            if (!fwd.empty()) {
+                auto comma = fwd.find(',');
+                info.remote_addr = fwd.substr(0, comma);
+                while (!info.remote_addr.empty() && info.remote_addr.back() == ' ') info.remote_addr.pop_back();
+            }
+        }
+        return info;
+    }
+
+    void handle_route(const Route& r, const httplib::Request& req, httplib::Response& res) const {
+        HttpRequest in;
+        in.method = req.method;
+        in.path = req.path;
+        for (const auto& [k, v] : req.params) in.query.insert_or_assign(k, v);
+        for (const auto& m : req.matches) in.matches.push_back(m.str());
+        in.body = req.body;
+        in.info = request_info(req);
+        for (const auto& [k, v] : req.headers) in.headers.emplace_back(k, v);
+        HttpResponse out;
+        r.handler(in, out);
+        res.status = out.status;
+        for (const auto& [k, v] : out.headers) res.headers.emplace(k, v);
+        add_cookies(res, out.cookies);
+        res.set_content(out.body, out.content_type);
+    }
 
     std::shared_ptr<SessionEntry> find_session(const httplib::Request& req) {
         auto id = cookie_value(req, kCookie);
@@ -222,7 +283,8 @@ struct Application::Impl {
         auto doc = el("html", attr("lang", "en"),
                       el("head", el("meta", attr("charset", "utf-8")),
                          el("meta", name("viewport"), attr("content", "width=device-width, initial-scale=1")),
-                         el("title", title), el("script", attr("src", app.options.htmx_src)), el("style", css)),
+                         el("title", title), el("script", attr("src", app.options.htmx_src)), el("style", css),
+                         raw(app.options.head_html)),
                       el("body", raw(root_html), meta_node(title, version, page_id), el("script", std::string(kJs)),
                          el("script", raw(scripts))));
         return "<!doctype html>" + to_string(doc);
@@ -260,7 +322,8 @@ struct Application::Impl {
             int id = entry->next_page_id++;
             auto url = std::format("{}?{}", path, id);
             for (const auto& [k, v] : params) url += std::format("&{}={}", url_encode(k), url_encode(v));
-            PageRuntime::Options opts{.event_url = event_url(id), .params = std::move(params)};
+            PageRuntime::Options opts{
+                .event_url = event_url(id), .params = std::move(params), .request = request_info(req)};
             PageSlot slot{std::make_unique<PageRuntime>(factory(), entry->session, std::move(opts)), path,
                           ++entry->tick};
             slot.runtime->on_invalidate([push = slot.push] { push->poke(); });
@@ -270,7 +333,9 @@ struct Application::Impl {
             return;
         }
 
+        runtime->set_request(request_info(req));
         auto up = runtime->render();
+        add_cookies(res, up.cookies);
         if (!up.redirect.empty()) {
             res.set_redirect(up.redirect);
             return;
@@ -310,7 +375,9 @@ struct Application::Impl {
         bool stale = v == ev.values.end() || std::from_chars(v->second.data(), v->second.data() + v->second.size(), seen).ec != std::errc() ||
                      !runtime.current(seen);
 
+        runtime.set_request(request_info(req));
         auto up = stale ? runtime.resync() : runtime.handle(ev);
+        add_cookies(res, up.cookies);
         if (!up.redirect.empty()) {
             res.set_header("HX-Redirect", up.redirect);
             return;
@@ -406,10 +473,31 @@ void Application::serve(std::string path, std::string body, std::string content_
     impl_->assets.push_back({std::move(path), std::move(body), std::move(content_type)});
 }
 
+void Application::route(std::string method, std::string pattern, RouteHandler handler) {
+    impl_->routes.push_back({std::move(method), std::move(pattern), std::move(handler)});
+}
+
+void Application::stop() {
+    std::lock_guard lock(impl_->server_mtx);
+    impl_->stopping = true;
+    if (impl_->server) impl_->server->stop();
+}
+
 void Application::listen(const std::string& host, int port) {
     httplib::Server server;
     // Every open page holds a thread for its event stream.
-    server.new_task_queue = [] { return new httplib::ThreadPool(64); };
+    server.new_task_queue = [n = options.threads] { return new httplib::ThreadPool(n); };
+    for (const auto& r : impl_->routes) {
+        auto h = [this, &r](const httplib::Request& req, httplib::Response& res) {
+            impl_->guarded(res, true, [&] { impl_->handle_route(r, req, res); });
+        };
+        if (r.method == "GET") server.Get(r.pattern, h);
+        else if (r.method == "POST") server.Post(r.pattern, h);
+        else if (r.method == "PUT") server.Put(r.pattern, h);
+        else if (r.method == "PATCH") server.Patch(r.pattern, h);
+        else if (r.method == "DELETE") server.Delete(r.pattern, h);
+        else throw std::invalid_argument("mw::Application::route: unsupported method " + r.method);
+    }
     for (const auto& [path, factory] : pages()) {
         server.Get(path, [this, path, factory](const httplib::Request& req, httplib::Response& res) {
             impl_->guarded(res, false, [&] { impl_->handle_get(path, factory, req, res); });
@@ -428,8 +516,35 @@ void Application::listen(const std::string& host, int port) {
         impl_->guarded(res, true, [&] { impl_->handle_event(req, res); });
     });
 
+    {
+        std::lock_guard lock(impl_->server_mtx);
+        if (impl_->stopping) return;
+        impl_->server = &server;
+    }
     std::cout << "mywicked listening on http://" << host << ':' << port << std::endl;
-    if (!server.listen(host, port)) throw std::runtime_error(std::format("cannot listen on {}:{}", host, port));
+    bool ok = server.listen(host, port);
+    {
+        std::lock_guard lock(impl_->server_mtx);
+        impl_->server = nullptr;
+        if (impl_->stopping) return;
+    }
+    if (!ok) throw std::runtime_error(std::format("cannot listen on {}:{}", host, port));
+}
+
+std::string HttpRequest::header(std::string_view name) const {
+    auto lower = [](unsigned char c) { return static_cast<char>(std::tolower(c)); };
+    for (const auto& [k, v] : headers) {
+        if (k.size() == name.size() && std::equal(k.begin(), k.end(), name.begin(), [&](char a, char b) {
+                return lower(a) == lower(b);
+            }))
+            return v;
+    }
+    return {};
+}
+
+std::string HttpRequest::param(std::string_view name) const {
+    auto it = query.find(name);
+    return it == query.end() ? std::string() : it->second;
 }
 
 }  // namespace mw
