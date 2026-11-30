@@ -16,10 +16,80 @@
 
 #include "mw/page.hpp"
 
+#ifdef __EMSCRIPTEN__
+#include <emscripten/val.h>
+
+#include <functional>
+#include <string>
+#include <unordered_map>
+#endif
+
 namespace mw::wasm {
 
 class Host : public PageRegistry {};
 
 Host& host();
+
+#ifdef __EMSCRIPTEN__
+
+// A <canvas> element emitted by Ui::canvas(), resolved by its DOM id.
+// The element and its contexts are cached; when a region swap replaces the
+// element (canvas pixels are not HTML), the cache is dropped and the context
+// is re-acquired on the new element.
+class Canvas {
+public:
+    explicit Canvas(std::string dom_id) : dom_id_(std::move(dom_id)) {}
+
+    const std::string& id() const { return dom_id_; }
+    // The current DOM element; throws if it is gone (e.g. after unmount).
+    emscripten::val element();
+    // element().getContext(type), cached per type: "2d", "webgl", "webgl2", ...
+    emscripten::val context(const std::string& type);
+
+private:
+    std::string dom_id_;
+    emscripten::val element_{emscripten::val::undefined()};
+    std::unordered_map<std::string, emscripten::val> contexts_;
+};
+
+// The canvas with this DOM id (from Ui::canvas()), created on first use.
+Canvas& canvas(std::string_view dom_id);
+
+// The common Canvas 2D calls on canvas(dom_id).context("2d"); raw() returns
+// the context itself (emscripten::val) for everything else. For 3D, use
+// canvas(dom_id).context("webgl2") the same way, or Emscripten's
+// emscripten_webgl_create_context("#<id>") with <emscripten/webgl.h>.
+class Canvas2d {
+public:
+    explicit Canvas2d(std::string_view dom_id) : dom_id_(dom_id) {}
+
+    emscripten::val raw() { return canvas(dom_id_).context("2d"); }
+    void clear(double w, double h);
+    void fill_style(std::string_view css);
+    void stroke_style(std::string_view css);
+    void line_width(double w);
+    void fill_rect(double x, double y, double w, double h);
+    void clear_rect(double x, double y, double w, double h);
+    void begin_path();
+    void move_to(double x, double y);
+    void line_to(double x, double y);
+    void arc(double x, double y, double r, double a0, double a1);
+    void fill();
+    void stroke();
+    void fill_text(std::string_view text, double x, double y);
+
+private:
+    std::string dom_id_;
+};
+
+Canvas2d canvas2d(std::string_view dom_id);
+
+// Registers a handler called with the DOM id of every <canvas> element that
+// appears or is replaced by a region swap (web/mw.js reports them via
+// canvasAttached). Use it to redraw event-driven (non-animating) canvases.
+using CanvasAttachHandler = std::function<void(const std::string& canvas_id)>;
+void on_canvas_attached(CanvasAttachHandler handler);
+
+#endif  // __EMSCRIPTEN__
 
 }  // namespace mw::wasm

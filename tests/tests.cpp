@@ -364,6 +364,47 @@ static void test_cookies() {
     CHECK(contains(rt.render().html, "addr=5.6.7.8"));
 }
 
+static void test_canvas_widget() {
+    std::string canvas_id;
+    int w = 320;
+    Harness app{[&](mw::Ui& ui) {
+        canvas_id = ui.canvas("sim", w, 200, {.context = "2d", .cls = "board", .fallback = "No canvas"});
+        if (ui.button("Go")) {
+        }
+    }};
+    auto page = app.open();
+    CHECK(contains(page, "<canvas"));
+    CHECK(contains(page, R"(id=")" + canvas_id + R"(")"));
+    CHECK(contains(page, R"(width="320")"));
+    CHECK(contains(page, R"(height="200")"));
+    CHECK(contains(page, R"(data-mw-canvas="2d")"));
+    CHECK(contains(page, R"(class="board")"));
+    CHECK(contains(page, ">No canvas</canvas>"));
+
+    // An event that changes nothing does not re-send the root, so the browser
+    // keeps the canvas element and its drawing buffer.
+    CHECK(app.fire({.target = "nothing"}).empty());
+
+    // Changing an attribute re-sends the region; the browser then replaces the
+    // element and web/mw.js reports the new one (canvasAttached) for a redraw.
+    w = 640;
+    auto delta = app.fire({.target = "nothing"});
+    CHECK(contains(delta, R"(width="640")"));
+    CHECK(contains(delta, "hx-swap-oob"));
+
+    Harness dup{[](mw::Ui& ui) {
+        ui.canvas("sim", 1, 1);
+        ui.canvas("sim", 2, 2);
+    }};
+    bool threw = false;
+    try {
+        dup.open();
+    } catch (const std::logic_error&) {
+        threw = true;
+    }
+    CHECK(threw);
+}
+
 int main() {
     test_html();
     test_select();
@@ -382,6 +423,7 @@ int main() {
     test_checkbox();
     test_duplicate_ids_throw();
     test_widget_state_lifetime();
+    test_canvas_widget();
     if (failures) {
         std::cerr << failures << " check(s) failed\n";
         return 1;

@@ -283,6 +283,17 @@ void Ui::link(std::string_view text, std::string href, std::string_view cls) {
     add(std::move(a));
 }
 
+std::string Ui::canvas(std::string_view key, int width, int height, const CanvasOptions& opts) {
+    auto id = dom_id('c', claim(key, "canvas"));
+    auto c = html::canvas(html::id(id), html::attr("width", std::to_string(width)),
+                          html::attr("height", std::to_string(height)), html::attr("data-mw-canvas", opts.context));
+    if (!opts.cls.empty()) c.set(html::cls(opts.cls));
+    if (!opts.style.empty()) c.set(html::attr("style", opts.style));
+    if (!opts.fallback.empty()) c.append(html::text(opts.fallback));
+    add(std::move(c));
+    return id;
+}
+
 // ---- RegionTracker ----------------------------------------------------------
 
 namespace {

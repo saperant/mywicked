@@ -93,6 +93,7 @@ std::string_view default_css() {
 .mw-root button{font:inherit;padding:.3rem .8rem;border:1px solid var(--mw-line);border-radius:6px;background:transparent;color:inherit;cursor:pointer}
 .mw-root button:hover{border-color:var(--mw-accent)}
 .mw-root :is(input:not([type=checkbox]),select,textarea){font:inherit;padding:.3rem .6rem;border:1px solid var(--mw-line);border-radius:6px;background:transparent;color:inherit}
+.mw-root canvas{display:block;max-width:100%;height:auto}
 .mw-field{display:flex;flex-direction:column;gap:.2rem}
 .mw-field>span{font-size:.85em;color:var(--mw-muted)}
 .mw-check{display:inline-flex;align-items:center;gap:.4rem}

@@ -116,6 +116,16 @@ struct TextAreaOptions {
     std::string trigger;  // as InputOptions::trigger
 };
 
+struct CanvasOptions {
+    // Context type the host should acquire for this canvas, recorded as
+    // data-mw-canvas: "2d", "webgl", "webgl2", ... Drawing itself is
+    // host-specific; in WebAssembly see mw/wasm.hpp.
+    std::string context = "2d";
+    std::string cls;
+    std::string style;
+    std::string fallback;  // inner text, shown by browsers without <canvas>
+};
+
 struct RegionOptions {
     std::string tag = "div";
     std::string cls;
@@ -199,6 +209,12 @@ public:
     bool textarea(std::string_view label, std::string& value, const TextAreaOptions& opts = {});
     // A plain link (navigation, not an event).
     void link(std::string_view text, std::string href, std::string_view cls = {});
+    // A <canvas> element. Returns its DOM id, which a WebAssembly view passes
+    // to mw::wasm::canvas(id) to draw on it (see mw/wasm.hpp). Hosts that
+    // cannot draw (the server) render the element blank. Canvas pixels are not
+    // HTML: when a region swap replaces the element, web/mw.js reports the new
+    // element so the view can redraw.
+    std::string canvas(std::string_view key, int width, int height, const CanvasOptions& opts = {});
 
     // ---- Layout -------------------------------------------------------------
 

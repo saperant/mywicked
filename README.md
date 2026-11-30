@@ -30,7 +30,7 @@ mw::wasm::host().mount<Counter>("counter", counter_view);
 | 1 | `mw/ui.hpp` | `Ui`: immediate-mode widgets, ID stack, regions, widget state; `RegionTracker` diffing |
 | 2 | `mw/page.hpp` | `Page`, `Session`, `PageRegistry`, `PageRuntime`: the host-neutral event cycle |
 | host | `mw/app.hpp` | `Application`: HTTP via cpp-httplib, sessions, `?N` page instances, htmx |
-| host | `mw/wasm.hpp` | `wasm::Host`: Emscripten bindings driven by `web/mw.js` |
+| host | `mw/wasm.hpp` | `wasm::Host`: Emscripten bindings driven by `web/mw.js`, plus canvas drawing handles |
 
 CMake targets: `mw_core` (layers 0-2), `mw_server`, `mw_wasm`.
 
@@ -86,6 +86,61 @@ ui.unmount();
 - Widget CSS is scoped to `.mw-root` and derived from `currentColor`, so embedded UIs pick up
   the site's font and colors. It is injected first, so site styles override it.
 
+### Canvas: 2D/3D graphics on the device
+
+`ui.canvas()` emits a `<canvas>` and returns its DOM id. A WebAssembly view draws on it
+directly — every frame, from a timer or `requestAnimationFrame`, with no HTML round-trip.
+Region diffing re-sends the element only when its attributes change; `web/mw.js` then reports
+the new element via `canvasAttached`, because canvas pixels are not part of the HTML:
+
+```cpp
+class PhysicsPage : public mw::Page {
+    void render(mw::Ui& ui) override {
+        ui.region("hud", [&] { ui.textf("{} balls · {:.0f} fps", balls_.size(), fps_); });
+        canvas_id_ = ui.canvas("sim", 480, 320);
+        if (ui.button("Reset")) reset();
+    }
+    void tick() {  // emscripten_set_interval(..., 16, this)
+        step(1.0 / 60);
+        auto c = mw::wasm::canvas2d(canvas_id_);  // Canvas 2D context of the element
+        c.fill_style("#1b1916");
+        c.fill_rect(0, 0, 480, 320);
+        c.fill_style("#ece6dd");
+        for (auto& b : balls_) {
+            c.begin_path();
+            c.arc(b.x, b.y, b.r, 0, 6.2832);
+            c.fill();
+        }
+        if (hud_due()) invalidate();  // re-sends only the HUD region, a few times per second
+    }
+};
+```
+
+- 2D: `mw::wasm::canvas2d(id)` wraps the common calls; `raw()` returns the
+  `CanvasRenderingContext2D` (`emscripten::val`) for everything else.
+- 3D: `mw::wasm::canvas(id).context("webgl2")` gives the same raw handle for WebGL2, or use
+  Emscripten's own `emscripten_webgl_create_context("#<id>")` with `<emscripten/webgl.h>`.
+- `mw::wasm::on_canvas_attached(fn)` is called with the DOM id of every canvas element that
+  appears or is replaced by a swap — redraw there (the demo above does).
+- The server host renders the `<canvas>` element but cannot draw on it.
+
+The `physics` page in `examples/demo_wasm.cpp` (mounted in `web/index.html`) runs a
+bouncing-balls simulation entirely on the device — capture of the actual WASM module:
+
+<video src="docs/physics-demo.mp4" controls muted loop playsinline width="480"></video>
+
+Measured on the MinSizeRel build (Emscripten 7.0.1; the 8 s capture above is a headless run
+of the real module under Node):
+
+| | |
+|---|---|
+| `demo_wasm.wasm` + `demo_wasm.js` + `mw.js` | 443 KiB raw, 183 KiB gzipped |
+| native `demo` binary (Release, stripped) | 629 KiB, plus a server process and htmx in the browser |
+| physics simulation | 62 fps (16 ms/frame timer), 8 balls |
+| HTML per animation frame | 0 bytes — drawing goes straight to the canvas |
+| HTML per button event / per HUD refresh | 695 B / 113 B (0 B when nothing changed) |
+| HTML of the first mount | 675 B |
+
 ## State scopes
 
 - **Session**: `session().get<T>()`, shared across pages (server) or mounts (WebAssembly).
@@ -101,7 +156,8 @@ Duplicate IDs in one scope throw. Use `push_id(item.id)` in loops; never loop in
 are added or moved around them (for views generated from data, whose shape changes).
 
 Widgets: `button`, `input_text`, `input_number` (clamped), `checkbox`, `select` (posts on
-change), `textarea`, `link`, `action` on any element.
+change), `textarea`, `link`, `canvas` (drawn on in WebAssembly, see below), `action` on any
+element.
 
 Any element can fire like a button: `if (ui.action("row-7", tr)) ...` gives it an id and an
 `hx-post`; `ui.value("name")` reads what the event carried (inputs, `hx-vals`).

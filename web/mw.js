@@ -45,6 +45,19 @@ function mount(mod, mounts, host, page, params) {
     if (result.error) return showError(result.error);
     if (result.redirect) return void (location.href = result.redirect);
     swapOutOfBand(result.html);
+    notifyCanvases();
+  };
+
+  // Canvas pixels are not HTML: when a swap replaces a <canvas> element, the
+  // module must redraw on the new element. Report each element once.
+  const seenCanvases = new Map();  // canvas id -> element currently in the DOM
+  const notifyCanvases = () => {
+    for (const el of host.querySelectorAll('canvas[data-mw-canvas]')) {
+      if (seenCanvases.get(el.id) === el) continue;
+      seenCanvases.set(el.id, el);
+      const r = mod.canvasAttached?.(rootId, el.id);
+      if (r?.error) showError(r.error);
+    }
   };
 
   const first = mod.mount(page, rootId, params);
@@ -53,6 +66,7 @@ function mount(mod, mounts, host, page, params) {
     throw new Error(first.error);
   }
   host.innerHTML = first.html;
+  notifyCanvases();
   mounts.set(rootId, apply);
 
   const fire = (elt) => {
@@ -94,6 +108,7 @@ function mount(mod, mounts, host, page, params) {
       for (const type of types) host.removeEventListener(type, onEvent);
       mounts.delete(rootId);
       mod.unmount(rootId);
+      seenCanvases.clear();
       host.innerHTML = '';
     },
   };

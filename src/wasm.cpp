@@ -6,8 +6,73 @@
 #include <emscripten/val.h>
 
 #include <stdexcept>
+#include <vector>
 
 namespace mw::wasm {
+
+#ifdef __EMSCRIPTEN__
+
+emscripten::val Canvas::element() {
+    auto el = emscripten::val::global("document").call<emscripten::val>("getElementById", dom_id_);
+    if (el.isNull() || el.isUndefined()) {
+        throw std::runtime_error("mywicked: no <canvas> with id '" + dom_id_ + "' in the document");
+    }
+    // A region swap replaced the element: the old contexts are gone with it.
+    if (!element_.isUndefined() && !element_.strictlyEquals(el)) contexts_.clear();
+    element_ = el;
+    return element_;
+}
+
+emscripten::val Canvas::context(const std::string& type) {
+    auto el = element();
+    auto it = contexts_.find(type);
+    if (it == contexts_.end()) it = contexts_.emplace(type, el.call<emscripten::val>("getContext", type)).first;
+    return it->second;
+}
+
+namespace {
+
+std::unordered_map<std::string, std::unique_ptr<Canvas>>& canvas_registry() {
+    static std::unordered_map<std::string, std::unique_ptr<Canvas>> r;
+    return r;
+}
+
+std::vector<CanvasAttachHandler>& canvas_handlers() {
+    static std::vector<CanvasAttachHandler> h;
+    return h;
+}
+
+}  // namespace
+
+Canvas& canvas(std::string_view dom_id) {
+    auto& r = canvas_registry();
+    auto it = r.find(std::string(dom_id));
+    if (it != r.end()) return *it->second;
+    return *r.emplace(std::string(dom_id), std::make_unique<Canvas>(std::string(dom_id))).first->second;
+}
+
+void Canvas2d::clear(double w, double h) { raw().call<void>("clearRect", 0.0, 0.0, w, h); }
+void Canvas2d::fill_style(std::string_view css) { raw().set("fillStyle", std::string(css)); }
+void Canvas2d::stroke_style(std::string_view css) { raw().set("strokeStyle", std::string(css)); }
+void Canvas2d::line_width(double w) { raw().set("lineWidth", w); }
+void Canvas2d::fill_rect(double x, double y, double w, double h) { raw().call<void>("fillRect", x, y, w, h); }
+void Canvas2d::clear_rect(double x, double y, double w, double h) { raw().call<void>("clearRect", x, y, w, h); }
+void Canvas2d::begin_path() { raw().call<void>("beginPath"); }
+void Canvas2d::move_to(double x, double y) { raw().call<void>("moveTo", x, y); }
+void Canvas2d::line_to(double x, double y) { raw().call<void>("lineTo", x, y); }
+void Canvas2d::arc(double x, double y, double r, double a0, double a1) { raw().call<void>("arc", x, y, r, a0, a1); }
+void Canvas2d::fill() { raw().call<void>("fill"); }
+void Canvas2d::stroke() { raw().call<void>("stroke"); }
+void Canvas2d::fill_text(std::string_view text, double x, double y) {
+    raw().call<void>("fillText", std::string(text), x, y);
+}
+
+Canvas2d canvas2d(std::string_view dom_id) { return Canvas2d(dom_id); }
+
+void on_canvas_attached(CanvasAttachHandler handler) { canvas_handlers().push_back(std::move(handler)); }
+
+#endif  // __EMSCRIPTEN__
+
 
 // Defined here so that linking the host also links the bindings below.
 Host& host() {
@@ -92,7 +157,22 @@ val refresh(std::string root_id) {
     return guarded([&] { return runtime(root_id).refresh(); });
 }
 
-void unmount(std::string root_id) { mounts().erase(root_id); }
+// Called by web/mw.js when a <canvas data-mw-canvas> appears in the DOM or is
+// replaced by a region swap (canvas pixels are not part of the HTML).
+val canvas_attached(std::string /*root_id*/, std::string canvas_id) {
+    val result = val::object();
+    try {
+        for (auto& h : canvas_handlers()) h(canvas_id);
+    } catch (const std::exception& e) {
+        result.set("error", std::string(e.what()));
+    }
+    return result;
+}
+
+void unmount(std::string root_id) {
+    mounts().erase(root_id);
+    canvas_registry().clear();  // element/context caches re-resolve lazily
+}
 
 void on_invalidate(val callback) { invalidate_callback() = std::move(callback); }
 
@@ -106,6 +186,8 @@ EMSCRIPTEN_BINDINGS(mywicked) {
     emscripten::function("refresh", &refresh);
     emscripten::function("unmount", &unmount);
     emscripten::function("onInvalidate", &on_invalidate);
+    emscripten::function("canvasAttached", &canvas_attached);
+    emscripten::function("onCanvasAttached", &on_canvas_attached);
     emscripten::function("css", &css);
 }
 
