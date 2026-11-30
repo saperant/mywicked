@@ -141,3 +141,9 @@ python3 -m http.server -d build-wasm/web 8000   # http://127.0.0.1:8000
 - WebAssembly: state lives in memory and is lost on reload (no persistence hook yet).
 - htmx is loaded from unpkg on the server by default (`Application::options.htmx_src`);
   `Application::serve(path, body, type)` serves a copy of it (or any fixed file) instead.
+
+## License
+
+[0BSD](LICENSE): use, copy, modify and distribute freely, no attribution required.
+Dependencies keep their own licenses: [cpp-httplib](https://github.com/yhirose/cpp-httplib)
+(MIT, fetched at build time) and [htmx](https://htmx.org) (0BSD, loaded by the browser).
