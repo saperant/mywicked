@@ -34,6 +34,13 @@ mw::wasm::host().mount<Counter>("counter", counter_view);
 
 CMake targets: `mw_core` (layers 0-2), `mw_server`, `mw_wasm`.
 
+## Documentation
+
+Task-oriented guides live in [docs/](docs/README.md):
+[getting started](docs/getting-started.md) · [views and widgets](docs/views-and-widgets.md) ·
+[state and pages](docs/state-and-pages.md) · [HTML layer](docs/html-layer.md) ·
+[server host](docs/server-host.md) · [WebAssembly host + canvas](docs/wasm-host.md)
+
 ## The event cycle (`PageRuntime`)
 
 1. Every widget posts to `<event_url><widget-id>` along with every input value in its root.

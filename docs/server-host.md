@@ -1,0 +1,73 @@
+# Server host (`mw/app.hpp`)
+
+Serves pages over HTTP with htmx in the browser.
+
+```cpp
+mw::Application app;
+app.mount<Counter>("/", counter_view, "Counter");
+app.mount<TodoPage>("/todo");
+app.listen("127.0.0.1", 8080);   // blocks until app.stop() or process end
+```
+
+## Pages and URLs
+
+- `GET /todo` creates a page instance and redirects to `/todo?N` (as Wicket does), so
+  reloads keep that instance's state. Sessions are identified by the `mw_sid` cookie
+  (`HttpOnly; SameSite=Lax`) and live in memory.
+- Widget events are `POST /_mw/<N>/<widget-id>`; the response carries the changed
+  regions as `hx-swap-oob` fragments. Each response bumps the page's render version
+  (kept in `#mw-meta`, echoed back by htmx): an event from an older render (a second
+  tab on the same `/todo?3`) is ignored and the whole page is re-sent to that tab.
+- Server push: `Page::invalidate()` from any thread re-renders under the session lock
+  and sends the changed regions over the page instance's event stream
+  (`GET /_mw/<N>/events`, server-sent events, opened by the page's own script). Pushes
+  do not make the browser's view stale: a click that crosses one in flight is still
+  applied. One stream per page instance.
+- Requests from one session are serialized, so views never need locking.
+
+## Routes, static files, head
+
+```cpp
+// Plain HTTP beside pages; matched before pages. method is GET/POST/PUT/PATCH/DELETE,
+// pattern is a regex over the whole path, groups land in req.matches.
+app.route("GET", R"(/api/hello/(\w+))", [](const mw::HttpRequest& req, mw::HttpResponse& res) {
+    res.content_type = "application/json";
+    res.body = std::format(R"({{"hello":"{}"}})", req.matches.at(1));
+});
+
+app.serve("/_mw/htmx-2.0.4.min.js", htmx_source, "text/javascript");  // fixed file, long cache
+app.add_css(".todo.done { text-decoration: line-through; }");         // appended to the built-in CSS
+app.add_script("console.log('hi')");                                  // after the built-in script
+```
+
+`HttpRequest`: `method`, `path`, `query`, `matches`, `body`, `info` (cookies, remote
+addr), `headers`, `header(name)` (case-insensitive), `param(name)`.
+`HttpResponse`: `status`, `body`, `content_type`, `headers`, `cookies`.
+
+Pages see the request: `cookie(name)`, `remote_addr()`, `set_cookie({...})` in the
+dispatch pass (sent with the event's response even when it redirects).
+
+## Options
+
+```cpp
+app.options.max_pages_per_session = 20;          // oldest page instance is dropped
+app.options.session_timeout = std::chrono::minutes{30};
+app.options.htmx_src = "https://unpkg.com/htmx.org@2.0.4/dist/htmx.min.js";  // default
+app.options.threads = 64;                        // server threads; every open page holds one for its stream
+app.options.trust_forwarded_for = true;           // behind a reverse proxy: use X-Forwarded-For
+app.options.head_html = "<meta name='viewport' content='width=device-width'>";
+```
+
+htmx is loaded from unpkg by default. To work offline, `serve()` a local copy and point
+`htmx_src` at it, e.g. `app.serve("/_mw/htmx-2.0.4.min.js", src, "text/javascript")` +
+`app.options.htmx_src = "/_mw/htmx-2.0.4.min.js"`.
+
+`app.stop()` makes `listen()` return; callable from any thread.
+
+## Known limitations
+
+- Two tabs on the same page instance stay consistent, but the first click after
+  switching tabs only resyncs that tab. No back-button page versions; no CSRF token
+  (relies on `SameSite=Lax`); in-memory sessions only.
+- One push stream per page instance, so a second tab on it gets no pushes (its next
+  click resyncs it). Every open page holds a server thread for its stream.
