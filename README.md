@@ -138,7 +138,7 @@ of the real module under Node):
 | native `demo` binary (Release, stripped) | 629 KiB, plus a server process and htmx in the browser |
 | physics simulation | 62 fps (16 ms/frame timer), 8 balls |
 | HTML per animation frame | 0 bytes — drawing goes straight to the canvas |
-| HTML per button event / per HUD refresh | 695 B / 113 B (0 B when nothing changed) |
+| HTML per button event (counter “+”) / per HUD refresh | 105 B / 113 B (0 B when nothing changed) |
 | HTML of the first mount | 675 B |
 
 ## State scopes
