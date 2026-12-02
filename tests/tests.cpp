@@ -121,9 +121,14 @@ static void test_checkbox() {
     Harness app{[&](mw::Ui& ui) { ui.checkbox("On", on); }};
     auto page = app.open();
     auto id = id_before(page, " type=\"checkbox\"");
-    app.fire({.target = id, .values = {{id, "1"}}});
+    app.fire({.target = id, .values = {{id, "1"}, {id + "~", "0"}}});
     CHECK(on);
-    app.fire({.target = id, .values = {{id, "0"}}});
+    // Another widget's event carries the box's state too, in any order.
+    app.fire({.target = "elsewhere", .values = {{id + "~", "0"}, {id, "1"}}});
+    CHECK(on);
+    app.fire({.target = id, .values = {{id + "~", "0"}}});  // unticked: only the marker
+    CHECK(!on);
+    app.fire({.target = id, .values = {{id, "0"}}});  // an explicit 0 still works
     CHECK(!on);
 }
 

@@ -156,20 +156,25 @@ bool Ui::checkbox(std::string_view label, bool& value) {
     auto [visible, id_part] = parse_label(label);
     auto id = dom_id('w', claim(id_part, "checkbox"));
 
+    // Unchecked boxes are not submitted, so a hidden marker named id~ travels with
+    // every event: the box was on the page, and without its own value it is off.
+    // (A hidden "0" under the same name would depend on the order the browser
+    // sends values in; htmx puts the triggering element first.)
     bool changed = false;
-    if (auto v = dispatching() ? client_value(id) : nullptr) {
-        bool now = *v == "1";
-        changed = now != value;
-        value = now;
+    if (dispatching()) {
+        const std::string* v = client_value(id);
+        if (v || client_value(id + "~")) {
+            bool now = v && *v == "1";
+            changed = now != value;
+            value = now;
+        }
     }
     check_client_value(id, value ? "1" : "0");
 
-    // Unchecked boxes are not submitted, so a hidden "0" with the same name
-    // precedes the box; the server keeps the last value it sees.
     auto box = html::input(html::id(id), html::type("checkbox"), html::name(id), html::value("1"),
                            html::hx::post(event_url_ + id), html::hx::trigger("change"));
     if (value) box.set(html::checked());
-    add(html::label(html::cls("mw-check"), html::input(html::type("hidden"), html::name(id), html::value("0")),
+    add(html::label(html::cls("mw-check"), html::input(html::type("hidden"), html::name(id + "~"), html::value("0")),
                     std::move(box), visible));
     return changed;
 }
