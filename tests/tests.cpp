@@ -369,6 +369,52 @@ static void test_cookies() {
     CHECK(contains(rt.render().html, "addr=5.6.7.8"));
 }
 
+class PersistPage : public mw::Page {
+public:
+    void render(mw::Ui& ui) override { ui.textf("n={}", n); }
+    std::string save() const override { return std::to_string(n); }
+    void restore(std::string_view data) override {
+        int v = 0;
+        auto [end, ec] = std::from_chars(data.data(), data.data() + data.size(), v);
+        if (ec == std::errc()) n = v;
+    }
+    int n = 0;
+};
+
+class PersistSession : public mw::Session {
+public:
+    std::string save() const override { return token; }
+    void restore(std::string_view data) override { token = std::string(data); }
+    std::string token = "default";
+};
+
+static void test_save_restore() {
+    PersistSession session;
+    auto page = std::make_unique<PersistPage>();
+    auto* p = page.get();
+    mw::PageRuntime rt(std::move(page), session, {});
+
+    rt.render();
+    p->n = 42;
+    session.token = "abc123";
+    auto saved = rt.save();
+    CHECK(!saved.empty());
+
+    // A fresh runtime restores from the saved string.
+    PersistSession session2;
+    auto page2 = std::make_unique<PersistPage>();
+    auto* p2 = page2.get();
+    mw::PageRuntime rt2(std::move(page2), session2, {});
+    rt2.restore(saved);
+    CHECK(p2->n == 42);
+    CHECK(session2.token == "abc123");
+
+    // Empty restore is a no-op.
+    mw::PageRuntime rt3(std::make_unique<PersistPage>(), session, {});
+    rt3.restore("");
+    CHECK(contains(rt3.render().html, "n=0"));
+}
+
 static void test_canvas_widget() {
     std::string canvas_id;
     int w = 320;
@@ -428,6 +474,7 @@ int main() {
     test_checkbox();
     test_duplicate_ids_throw();
     test_widget_state_lifetime();
+    test_save_restore();
     test_canvas_widget();
     if (failures) {
         std::cerr << failures << " check(s) failed\n";

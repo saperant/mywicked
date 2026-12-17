@@ -145,6 +145,21 @@ val mount(std::string page, std::string root_id, val params) {
     });
 }
 
+val save_session() {
+    val result = val::object();
+    try {
+        result.set("data", session().save());
+    } catch (const std::exception& e) {
+        result.set("error", std::string(e.what()));
+    }
+    return result;
+}
+
+void restore_session(std::string data) {
+    if (data.empty()) return;
+    session().restore(data);
+}
+
 val event(std::string root_id, std::string target, val values) {
     return guarded([&] {
         Event ev{.target = std::move(target), .values = {}};
@@ -155,6 +170,23 @@ val event(std::string root_id, std::string target, val values) {
 
 val refresh(std::string root_id) {
     return guarded([&] { return runtime(root_id).refresh(); });
+}
+
+val save_state(std::string root_id) {
+    val result = val::object();
+    try {
+        result.set("data", runtime(root_id).save());
+    } catch (const std::exception& e) {
+        result.set("error", std::string(e.what()));
+    }
+    return result;
+}
+
+void restore_state(std::string root_id, std::string data) {
+    auto it = mounts().find(root_id);
+    if (it == mounts().end()) return;
+    if (data.empty()) return;
+    it->second->restore(data);
 }
 
 // Called by web/mw.js when a <canvas data-mw-canvas> appears in the DOM or is
@@ -189,6 +221,10 @@ EMSCRIPTEN_BINDINGS(mywicked) {
     emscripten::function("canvasAttached", &canvas_attached);
     emscripten::function("onCanvasAttached", &on_canvas_attached);
     emscripten::function("css", &css);
+    emscripten::function("saveState", &save_state);
+    emscripten::function("restoreState", &restore_state);
+    emscripten::function("saveSession", &save_session);
+    emscripten::function("restoreSession", &restore_session);
 }
 
 }  // namespace mw::wasm

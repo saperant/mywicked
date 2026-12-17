@@ -82,6 +82,24 @@ PageRuntime::Update PageRuntime::resync() {
     return up;
 }
 
+std::string PageRuntime::save() const {
+    // Simple framing: session state and page state separated by a newline.
+    // Empty session save means an empty first line.
+    auto s = page_->session_->save();
+    auto p = page_->save();
+    return std::to_string(s.size()) + ":" + s + p;
+}
+
+void PageRuntime::restore(std::string_view data) {
+    if (data.empty()) return;
+    auto colon = data.find(':');
+    if (colon == std::string_view::npos) return;
+    auto len = std::stoull(std::string(data.substr(0, colon)));
+    if (len > data.size() - colon - 1) return;
+    page_->session_->restore(data.substr(colon + 1, len));
+    page_->restore(data.substr(colon + 1 + len));
+}
+
 std::string_view default_css() {
     return R"css(
 .mw-root{--mw-accent:#2f6fde;--mw-line:color-mix(in srgb,currentColor 22%,transparent);--mw-muted:color-mix(in srgb,currentColor 62%,transparent)}

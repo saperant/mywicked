@@ -1,0 +1,14 @@
+{
+  "name": "mywicked",
+  "version-string": "0.1.0",
+  "description": "C++20 stateful UI framework: Wicket-style pages + immediate-mode widgets + htmx, server-side or WebAssembly",
+  "homepage": "https://github.com/saperant/mywicked",
+  "license": "0BSD",
+  "supports": "!(uwp | wasm)",
+  "dependencies": [
+    {
+      "name": "cpp-httplib",
+      "version>=": "0.18.3"
+    }
+  ]
+}

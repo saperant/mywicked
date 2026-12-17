@@ -31,6 +31,22 @@ int main() {
 One `Session` is shared by every UI mounted in the document. Events are handled
 synchronously; `Page::invalidate()` schedules a re-render.
 
+## Persistence (localStorage)
+
+State lives in WASM memory by default and is lost on reload. To persist it, override
+`save()` / `restore()` on your `Page` (and/or `Session`) subclasses; `web/mw.js`
+serializes them to `localStorage` (debounced after each event) and restores before
+the first render, keyed by page name + mount id:
+
+```cpp
+class TodoPage : public mw::Page {
+    std::string save() const override { /* serialize items */ }
+    void restore(std::string_view data) override { /* deserialize items */ }
+};
+```
+
+Opt out per mount: `mw.mount(el, 'todo', { persist: false })`.
+
 ## JavaScript side
 
 ```js

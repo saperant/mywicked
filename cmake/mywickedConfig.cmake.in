@@ -1,0 +1,35 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+
+if(NOT TARGET mywicked::core AND TARGET mywicked::mw_core)
+  add_library(mywicked::core ALIAS mywicked::mw_core)
+endif()
+
+if(NOT mywicked_FIND_COMPONENTS)
+  set(mywicked_FIND_COMPONENTS core server)
+endif()
+
+foreach(comp ${mywicked_FIND_COMPONENTS})
+  if(comp STREQUAL "core")
+    if(NOT TARGET mywicked::core)
+      include("${CMAKE_CURRENT_LIST_DIR}/mywickedTargets.cmake")
+      if(TARGET mywicked::mw_core)
+        add_library(mywicked::core ALIAS mywicked::mw_core)
+      endif()
+    endif()
+  elseif(comp STREQUAL "server")
+    find_dependency(Threads)
+    if(NOT TARGET mywicked::server AND NOT TARGET mywicked::mw_server)
+      include("${CMAKE_CURRENT_LIST_DIR}/mywickedTargets.cmake")
+    endif()
+    if(NOT TARGET mywicked::server AND TARGET mywicked::mw_server)
+      add_library(mywicked::server ALIAS mywicked::mw_server)
+    endif()
+    if(TARGET mywicked::mw_server AND NOT TARGET httplib::httplib)
+      find_dependency(httplib CONFIG)
+    endif()
+  endif()
+endforeach()
+
+check_required_components(mywicked)

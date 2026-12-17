@@ -12,6 +12,61 @@
 
 let mountCount = 0;
 
+// Persistence: save/restore page and session state to localStorage, keyed by
+// page name + mount id. Enabled by default; pass { persist: false } to mount
+// to opt out. State is saved after every event/refresh (debounced) and
+// restored before the first render.
+const store = window.localStorage;
+const saveTimers = new Map();
+
+function storageKey(page, rootId) {
+  return `mw:${page}:${rootId}`;
+}
+
+function persistState(mod, page, rootId) {
+  try {
+    const r = mod.saveState(rootId);
+    if (r?.data) store.setItem(storageKey(page, rootId), r.data);
+  } catch (e) {
+    console.warn('mywicked: save failed', e);
+  }
+}
+
+function persistSession(mod) {
+  try {
+    const r = mod.saveSession();
+    if (r?.data) store.setItem('mw:session', r.data);
+  } catch (e) {
+    console.warn('mywicked: session save failed', e);
+  }
+}
+
+function scheduleSave(mod, page, rootId) {
+  clearTimeout(saveTimers.get(rootId));
+  saveTimers.set(rootId, setTimeout(() => {
+    persistState(mod, page, rootId);
+    persistSession(mod);
+  }, 250));
+}
+
+function restoreState(mod, page, rootId) {
+  try {
+    const data = store.getItem(storageKey(page, rootId));
+    if (data) mod.restoreState(rootId, data);
+  } catch (e) {
+    console.warn('mywicked: restore failed', e);
+  }
+}
+
+function restoreSession(mod) {
+  try {
+    const data = store.getItem('mw:session');
+    if (data) mod.restoreSession(data);
+  } catch (e) {
+    console.warn('mywicked: session restore failed', e);
+  }
+}
+
 export async function load(factory) {
   const mod = await factory();
 
@@ -19,6 +74,9 @@ export async function load(factory) {
   const style = document.createElement('style');
   style.textContent = mod.css();
   document.head.prepend(style);
+
+  // Restore shared session state once, before any mount.
+  restoreSession(mod);
 
   const mounts = new Map();  // root id -> apply(result)
   const pending = new Set();
@@ -28,7 +86,11 @@ export async function load(factory) {
     pending.add(rootId);
     queueMicrotask(() => {
       pending.delete(rootId);
-      mounts.get(rootId)?.(mod.refresh(rootId));
+      const m = mounts.get(rootId);
+      if (m) {
+        m(mod.refresh(rootId));
+        if (m.page) scheduleSave(mod, m.page, rootId);
+      }
     });
   });
 
@@ -40,12 +102,14 @@ export async function load(factory) {
 }
 
 function mount(mod, mounts, host, page, params) {
+  const persist = params.persist !== false;
   const rootId = `${host.id || 'mw'}-ui${++mountCount}`;
   const apply = (result) => {
     if (result.error) return showError(result.error);
     if (result.redirect) return void (location.href = result.redirect);
     swapOutOfBand(result.html);
     notifyCanvases();
+    if (persist) scheduleSave(mod, page, rootId);
   };
 
   // Canvas pixels are not HTML: when a swap replaces a <canvas> element, the
@@ -60,6 +124,9 @@ function mount(mod, mounts, host, page, params) {
     }
   };
 
+  // Restore persisted page state before the first render, so the view sees it.
+  if (persist) restoreState(mod, page, rootId);
+
   const first = mod.mount(page, rootId, params);
   if (first.error) {
     showError(first.error);
@@ -67,7 +134,8 @@ function mount(mod, mounts, host, page, params) {
   }
   host.innerHTML = first.html;
   notifyCanvases();
-  mounts.set(rootId, apply);
+  const entry = Object.assign(apply, { page });
+  mounts.set(rootId, entry);
 
   const fire = (elt) => {
     const question = elt.getAttribute('hx-confirm');
@@ -106,6 +174,8 @@ function mount(mod, mounts, host, page, params) {
     rootId,
     unmount() {
       for (const type of types) host.removeEventListener(type, onEvent);
+      clearTimeout(saveTimers.get(rootId));
+      saveTimers.delete(rootId);
       mounts.delete(rootId);
       mod.unmount(rootId);
       seenCanvases.clear();

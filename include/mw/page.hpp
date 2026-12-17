@@ -27,6 +27,8 @@ namespace mw {
 
 class Session {
 public:
+    virtual ~Session() = default;
+
     // The session's single instance of T, default-constructed on first use.
     template <class T>
     T& get() {
@@ -34,6 +36,14 @@ public:
         if (!p) p = std::make_shared<T>();
         return *static_cast<T*>(p.get());
     }
+
+    // Opt-in persistence for hosts that can save state (e.g. WebAssembly to
+    // localStorage). Return an empty string to skip saving. The default
+    // implementation does nothing; override to serialize the session's state.
+    virtual std::string save() const { return {}; }
+    // Called once after construction with a previously saved string, or ""
+    // when there is none. The default does nothing.
+    virtual void restore(std::string_view /*data*/) {}
 
 private:
     std::unordered_map<std::type_index, std::shared_ptr<void>> values_;
@@ -71,6 +81,13 @@ public:
     // Called once after construction, with session() and param() available.
     virtual void on_init() {}
     virtual void render(Ui& ui) = 0;
+
+    // Opt-in persistence for hosts that can save state (e.g. WebAssembly to
+    // localStorage). The default implementations do nothing; override save() to
+    // serialize the page's state and restore() to apply a previously saved
+    // string. Called by the host around each event / refresh.
+    virtual std::string save() const { return {}; }
+    virtual void restore(std::string_view /*data*/) {}
 
 protected:
     Session& session() const { return *session_; }
@@ -190,6 +207,11 @@ public:
     const std::string& root_id() const { return opts_.root_id; }
 
     void on_invalidate(std::function<void()> callback) { page_->invalidate_ = std::move(callback); }
+
+    // Persistence hooks for hosts that can save state (e.g. WebAssembly).
+    // save() returns the page's and session's serialized state; restore() applies it.
+    std::string save() const;
+    void restore(std::string_view data);
 
 private:
     Update run(const Event* ev, bool dispatch, const std::function<std::string(const Ui&)>& emit);

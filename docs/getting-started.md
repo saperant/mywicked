@@ -25,6 +25,18 @@ CMake targets: `mw_core` (layers 0–2, no I/O), `mw_server` (HTTP host), `mw_wa
 (WebAssembly host). The demos and tests are only built when mywicked is the top-level
 project; embed it with `add_subdirectory(mywicked)` and link `mw_server` or `mw_wasm`.
 
+## Using mywicked as a package (vcpkg / find_package)
+
+Install once (`vcpkg install mywicked` with a [vcpkg manifest](https://learn.microsoft.com/en/vcpkg/concepts/manifests),
+or `cmake --install build --prefix <prefix>`), then in your `CMakeLists.txt`:
+
+```cmake
+find_package(mywicked CONFIG REQUIRED)
+target_link_libraries(myapp PRIVATE mywicked::server)   # or mywicked::core, mywicked::wasm
+```
+
+A `vcpkg.json` manifest is included for dependency management.
+
 ## Your first page
 
 A page is a state struct plus a view function. Widgets return what happened to them:

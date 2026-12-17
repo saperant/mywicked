@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(mywicked LANGUAGES CXX)
+project(mywicked VERSION 0.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -14,11 +14,16 @@ endif()
 
 # Layers 0-2, no I/O: shared by every host.
 add_library(mw_core src/html.cpp src/ui.cpp src/page.cpp)
-target_include_directories(mw_core PUBLIC include)
+add_library(mywicked::core ALIAS mw_core)
+target_include_directories(mw_core PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:include>)
 target_compile_options(mw_core PRIVATE -Wall -Wextra -Wpedantic)
+set_target_properties(mw_core PROPERTIES PUBLIC_HEADER "include/mw/mw.hpp;include/mw/html.hpp;include/mw/ui.hpp;include/mw/page.hpp")
 
 if(EMSCRIPTEN)
   add_library(mw_wasm src/wasm.cpp)
+  add_library(mywicked::wasm ALIAS mw_wasm)
   target_link_libraries(mw_wasm PUBLIC mw_core)
   target_link_options(mw_wasm PUBLIC -lembind)
   target_compile_options(mw_wasm PRIVATE -Wall -Wextra)
@@ -37,15 +42,22 @@ else()
   set(HTTPLIB_USE_OPENSSL_IF_AVAILABLE OFF CACHE BOOL "" FORCE)
   set(HTTPLIB_USE_ZLIB_IF_AVAILABLE OFF CACHE BOOL "" FORCE)
   set(HTTPLIB_USE_BROTLI_IF_AVAILABLE OFF CACHE BOOL "" FORCE)
-  FetchContent_Declare(httplib
-    URL https://github.com/yhirose/cpp-httplib/archive/refs/tags/v0.18.3.tar.gz
-    DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
-  FetchContent_MakeAvailable(httplib)
+
+  # Prefer a vcpkg/system httplib when available (find_package mode), else fetch.
+  find_package(httplib CONFIG QUIET)
+  if(NOT httplib_FOUND)
+    FetchContent_Declare(httplib
+      URL https://github.com/yhirose/cpp-httplib/archive/refs/tags/v0.18.3.tar.gz
+      DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+    FetchContent_MakeAvailable(httplib)
+  endif()
   find_package(Threads REQUIRED)
 
   add_library(mw_server src/app.cpp)
+  add_library(mywicked::server ALIAS mw_server)
   target_link_libraries(mw_server PUBLIC mw_core Threads::Threads PRIVATE httplib::httplib)
   target_compile_options(mw_server PRIVATE -Wall -Wextra -Wpedantic)
+  set_target_properties(mw_server PROPERTIES PUBLIC_HEADER "include/mw/app.hpp")
 
   if(PROJECT_IS_TOP_LEVEL)
     add_executable(demo examples/demo_server.cpp)
@@ -61,3 +73,43 @@ if(PROJECT_IS_TOP_LEVEL)
   target_link_libraries(mw_tests PRIVATE mw_core)
   add_test(NAME mw_tests COMMAND mw_tests)
 endif()
+
+# ---- Install / package (find_package(mywicked)) --------------------------------
+
+include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
+
+set(MYWICKED_INSTALL_TARGETS mw_core)
+if(NOT EMSCRIPTEN AND TARGET mw_server)
+  list(APPEND MYWICKED_INSTALL_TARGETS mw_server)
+endif()
+if(EMSCRIPTEN AND TARGET mw_wasm)
+  list(APPEND MYWICKED_INSTALL_TARGETS mw_wasm)
+endif()
+
+install(TARGETS ${MYWICKED_INSTALL_TARGETS}
+  EXPORT mywickedTargets
+  ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+  LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+  PUBLIC_HEADER DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/mw)
+
+install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+
+install(EXPORT mywickedTargets
+  NAMESPACE mywicked::
+  DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/mywicked)
+
+configure_package_config_file(
+  cmake/mywickedConfig.cmake.in
+  ${CMAKE_CURRENT_BINARY_DIR}/mywickedConfig.cmake
+  INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/mywicked)
+
+write_basic_package_version_file(
+  ${CMAKE_CURRENT_BINARY_DIR}/mywickedConfigVersion.cmake
+  VERSION ${PROJECT_VERSION}
+  COMPATIBILITY SameMajorVersion)
+
+install(FILES
+  ${CMAKE_CURRENT_BINARY_DIR}/mywickedConfig.cmake
+  ${CMAKE_CURRENT_BINARY_DIR}/mywickedConfigVersion.cmake
+  DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/mywicked)

@@ -56,6 +56,7 @@ app.options.htmx_src = "https://unpkg.com/htmx.org@2.0.4/dist/htmx.min.js";  // 
 app.options.threads = 64;                        // server threads; every open page holds one for its stream
 app.options.trust_forwarded_for = true;           // behind a reverse proxy: use X-Forwarded-For
 app.options.head_html = "<meta name='viewport' content='width=device-width'>";
+app.options.session_store = &my_store;           // external session persistence (nullptr = in-memory)
 ```
 
 htmx is loaded from unpkg by default. To work offline, `serve()` a local copy and point
@@ -64,10 +65,26 @@ htmx is loaded from unpkg by default. To work offline, `serve()` a local copy an
 
 `app.stop()` makes `listen()` return; callable from any thread.
 
+## Security
+
+- **CSRF**: every event POST carries a per-session token (embedded in `#mw-meta[data-csrf]`,
+  sent as `_mw_csrf`); the server rejects mismatches with HTTP 403.
+- **Session persistence**: implement `mw::SessionStore` and assign it to
+  `options.session_store` to persist sessions externally (Redis, database, …).
+  `load()` is called when a session cookie arrives with no in-memory entry;
+  `save()` after every request that touched the session.
+
+```cpp
+class RedisSessionStore : public mw::SessionStore {
+    std::string load(const std::string& id) override { /* redis GET mw:sess:<id> */ }
+    void save(const std::string& id, const std::string& data) override { /* redis SET */ }
+    void remove(const std::string& id) override { /* redis DEL */ }
+};
+```
+
 ## Known limitations
 
 - Two tabs on the same page instance stay consistent, but the first click after
-  switching tabs only resyncs that tab. No back-button page versions; no CSRF token
-  (relies on `SameSite=Lax`); in-memory sessions only.
+  switching tabs only resyncs that tab. No back-button page versions.
 - One push stream per page instance, so a second tab on it gets no pushes (its next
   click resyncs it). Every open page holds a server thread for its stream.

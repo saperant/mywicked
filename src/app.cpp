@@ -33,8 +33,13 @@ constexpr std::string_view kJs = R"js(
   const syncTitle = () => { const m = meta(); if (m) document.title = m.dataset.title; };
   document.addEventListener('htmx:afterSettle', syncTitle);
   document.addEventListener('htmx:oobAfterSwap', syncTitle);
-  // Tell the server which render this DOM came from.
-  document.addEventListener('htmx:configRequest', (e) => { const m = meta(); if (m) e.detail.parameters['_mw_v'] = m.dataset.version; });
+  // Tell the server which render this DOM came from, plus the CSRF token.
+  document.addEventListener('htmx:configRequest', (e) => {
+    const m = meta();
+    if (!m) return;
+    e.detail.parameters['_mw_v'] = m.dataset.version;
+    if (m.dataset.csrf) e.detail.parameters['_mw_csrf'] = m.dataset.csrf;
+  });
   // Server push: Page::invalidate() sends the changed regions over an event stream.
   // They are out-of-band fragments, applied like htmx applies them, keeping focus
   // and the caret of an input that is replaced.
@@ -100,15 +105,18 @@ struct SessionEntry {
     std::map<int, PageSlot> pages;
     int next_page_id = 1;
     std::uint64_t tick = 0;
+    std::string csrf_token;  // generated on session creation
     std::chrono::steady_clock::time_point last_access = std::chrono::steady_clock::now();  // guarded by Impl::mtx
 };
 
-std::string new_session_id() {
+std::string new_random_token() {
     std::random_device rd;
     std::string id;
     for (int i = 0; i < 4; ++i) id += std::format("{:08x}", rd());
     return id;
 }
+
+std::string new_session_id() { return new_random_token(); }
 
 std::string cookie_value(const httplib::Request& req, std::string_view name) {
     auto header = req.get_header_value("Cookie");
@@ -167,13 +175,16 @@ std::optional<int> parse_int(std::string_view s) {
 
 std::string event_url(int page_id) { return std::format("/_mw/{}/", page_id); }
 
-// Carries the title, render version and event stream outside #mw-root, so it
-// can be swapped without touching the page's regions.
-html::Node meta_node(std::string_view title, std::uint64_t version, int page_id) {
+// Carries the title, render version, event stream and CSRF token outside
+// #mw-root, so it can be swapped without touching the page's regions.
+html::Node meta_node(std::string_view title, std::uint64_t version, int page_id,
+                      std::string_view csrf_token = {}) {
     using namespace html;
-    return div(id("mw-meta"), flag("hidden"), attr("data-title", std::string(title)),
-               attr("data-version", std::to_string(version)),
-               attr("data-events", std::format("/_mw/{}/events", page_id)));
+    auto n = div(id("mw-meta"), flag("hidden"), attr("data-title", std::string(title)),
+                 attr("data-version", std::to_string(version)),
+                 attr("data-events", std::format("/_mw/{}/events", page_id)));
+    if (!csrf_token.empty()) n.set(attr("data-csrf", std::string(csrf_token)));
+    return n;
 }
 
 // One server-sent event; every line of the payload becomes a data: line.
@@ -248,26 +259,50 @@ struct Application::Impl {
     std::shared_ptr<SessionEntry> find_session(const httplib::Request& req) {
         auto id = cookie_value(req, kCookie);
         auto now = std::chrono::steady_clock::now();
-        std::lock_guard lock(mtx);
-        // A linear sweep per request is fine at prototype scale.
-        std::erase_if(sessions,
-                      [&](const auto& kv) { return now - kv.second->last_access > app.options.session_timeout; });
-        auto it = sessions.find(id);
-        if (it == sessions.end()) return nullptr;
-        it->second->last_access = now;
-        return it->second;
+        {
+            std::lock_guard lock(mtx);
+            // A linear sweep per request is fine at prototype scale.
+            std::erase_if(sessions,
+                          [&](const auto& kv) { return now - kv.second->last_access > app.options.session_timeout; });
+            auto it = sessions.find(id);
+            if (it != sessions.end()) {
+                it->second->last_access = now;
+                return it->second;
+            }
+        }
+        // Not in memory: try the external store.
+        if (app.options.session_store && !id.empty()) {
+            auto data = app.options.session_store->load(id);
+            if (!data.empty()) {
+                auto s = std::make_shared<SessionEntry>();
+                s->csrf_token = new_random_token();
+                s->session.restore(data);
+                std::lock_guard lock(mtx);
+                sessions[id] = s;
+                s->last_access = now;
+                return s;
+            }
+        }
+        return nullptr;
     }
 
     std::shared_ptr<SessionEntry> open_session(const httplib::Request& req, httplib::Response& res) {
         if (auto s = find_session(req)) return s;
         auto id = new_session_id();
         auto s = std::make_shared<SessionEntry>();
+        s->csrf_token = new_random_token();
         {
             std::lock_guard lock(mtx);
             sessions[id] = s;
         }
         res.set_header("Set-Cookie", std::format("{}={}; Path=/; HttpOnly; SameSite=Lax", kCookie, id));
         return s;
+    }
+
+    void persist_session(const std::string& id, SessionEntry& s) {
+        if (app.options.session_store) {
+            app.options.session_store->save(id, s.session.save());
+        }
     }
 
     void evict_pages(SessionEntry& s) const {
@@ -278,14 +313,15 @@ struct Application::Impl {
     }
 
     std::string document(std::string_view title, const std::string& root_html, std::uint64_t version = 0,
-                         int page_id = 0) const {
+                         int page_id = 0, std::string_view csrf_token = {}) const {
         using namespace html;
         auto doc = el("html", attr("lang", "en"),
                       el("head", el("meta", attr("charset", "utf-8")),
                          el("meta", name("viewport"), attr("content", "width=device-width, initial-scale=1")),
                          el("title", title), el("script", attr("src", app.options.htmx_src)), el("style", css),
                          raw(app.options.head_html)),
-                      el("body", raw(root_html), meta_node(title, version, page_id), el("script", std::string(kJs)),
+                      el("body", raw(root_html), meta_node(title, version, page_id, csrf_token),
+                         el("script", std::string(kJs)),
                          el("script", raw(scripts))));
         return "<!doctype html>" + to_string(doc);
     }
@@ -341,8 +377,9 @@ struct Application::Impl {
             return;
         }
         res.set_header("Cache-Control", "no-store");
-        res.set_content(document(runtime->title(), up.html, runtime->version(), runtime_id),
+        res.set_content(document(runtime->title(), up.html, runtime->version(), runtime_id, entry->csrf_token),
                         "text/html; charset=utf-8");
+        persist_session(cookie_value(req, kCookie), *entry);
     }
 
     // POST /_mw/<page>/<widget>: run the event, send changed regions.
@@ -360,12 +397,22 @@ struct Application::Impl {
             res.set_header("HX-Refresh", "true");
             return;
         }
+        // CSRF: the token from the page's meta must match the session's.
+        auto csrf_it = req.params.find("_mw_csrf");
+        if (csrf_it == req.params.end() || csrf_it->second != entry->csrf_token) {
+            res.status = 403;
+            res.set_content("CSRF token mismatch", "text/plain; charset=utf-8");
+            return;
+        }
         it->second.last_used = ++entry->tick;
         PageRuntime& runtime = *it->second.runtime;
 
         Event ev;
         ev.target = req.matches[2].str();
-        for (const auto& [k, v] : req.params) ev.values.insert_or_assign(k, v);  // last value wins
+        for (const auto& [k, v] : req.params) {
+            if (k == "_mw_csrf") continue;  // not a widget value
+            ev.values.insert_or_assign(k, v);  // last value wins
+        }
 
         // Another tab showing this page instance has rendered since this DOM was
         // drawn, so the event may refer to UI that is gone and the tracker no
@@ -382,9 +429,10 @@ struct Application::Impl {
             res.set_header("HX-Redirect", up.redirect);
             return;
         }
-        auto meta = meta_node(runtime.title(), runtime.version(), *page_id);
+        auto meta = meta_node(runtime.title(), runtime.version(), *page_id, entry->csrf_token);
         meta.set(html::hx::swap_oob());
         res.set_content(up.html + html::to_string(meta), "text/html; charset=utf-8");
+        persist_session(cookie_value(req, kCookie), *entry);
     }
 
     // GET /_mw/<page>/events: pushes what invalidate() changed. One stream per page
@@ -429,7 +477,7 @@ struct Application::Impl {
                 }
                 auto up = guarded_refresh(*it->second.runtime);
                 if (up.empty()) return true;
-                auto meta = meta_node(it->second.runtime->title(), it->second.runtime->version(), id);
+                auto meta = meta_node(it->second.runtime->title(), it->second.runtime->version(), id, entry->csrf_token);
                 meta.set(html::hx::swap_oob());
                 out = sse("mw", up + html::to_string(meta));
             }

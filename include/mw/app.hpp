@@ -48,6 +48,19 @@ struct HttpResponse {
 
 using RouteHandler = std::function<void(const HttpRequest&, HttpResponse&)>;
 
+// Pluggable session persistence. The default (nullptr) keeps sessions in
+// memory. Implement load/save to persist sessions externally (Redis, DB, …).
+// save() is called after every request that touched the session; load() is
+// called when a session cookie arrives but no in-memory entry exists.
+class SessionStore {
+public:
+    virtual ~SessionStore() = default;
+    // Opaque serialized session data (format is up to the implementation).
+    virtual std::string load(const std::string& session_id) { return {}; }
+    virtual void save(const std::string& session_id, const std::string& data) {}
+    virtual void remove(const std::string& session_id) {}
+};
+
 class Application : public PageRegistry {
 public:
     struct Options {
@@ -61,6 +74,8 @@ public:
         bool trust_forwarded_for = false;
         // Extra markup for every page's <head> (meta tags, icons, fonts).
         std::string head_html;
+        // External session persistence; nullptr = in-memory only.
+        SessionStore* session_store = nullptr;
     };
 
     Application();

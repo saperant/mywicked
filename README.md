@@ -33,6 +33,8 @@ mw::wasm::host().mount<Counter>("counter", counter_view);
 | host | `mw/wasm.hpp` | `wasm::Host`: Emscripten bindings driven by `web/mw.js`, plus canvas drawing handles |
 
 CMake targets: `mw_core` (layers 0-2), `mw_server`, `mw_wasm`.
+Consume as a package (vcpkg or `cmake --install`): `find_package(mywicked CONFIG REQUIRED)`
+and link `mywicked::core`, `mywicked::server`, or `mywicked::wasm`.
 
 ## Documentation
 
@@ -72,6 +74,10 @@ Hosts only move events in and HTML out.
   `options.trust_forwarded_for`), and `set_cookie({...})` in the dispatch pass, sent with the
   event's response even when it redirects (e.g. a login).
 - `Application::stop()` makes `listen()` return.
+- CSRF protection: every event POST carries a per-session token (from `#mw-meta[data-csrf]`)
+  validated server-side; mismatches get HTTP 403.
+- Pluggable session storage: set `options.session_store` to a `mw::SessionStore` subclass
+  to persist sessions externally (Redis, database, …). The default is in-memory only.
 
 ## WebAssembly host
 
@@ -90,6 +96,10 @@ ui.unmount();
 - Any number of UIs can be mounted per document. Widget ids are seeded by the root id, so
   they never clash. All mounts share one `Session`.
 - `Page::invalidate()` schedules a re-render for changes outside events (timers, fetches).
+- **Persistence**: override `Page::save()` / `Page::restore()` and `Session::save()` /
+  `Session::restore()` to serialize state. `web/mw.js` persists it to `localStorage`
+  (debounced, keyed by page name + mount id), so reloads keep state. Opt out per mount
+  with `{ persist: false }`.
 - Widget CSS is scoped to `.mw-root` and derived from `currentColor`, so embedded UIs pick up
   the site's font and colors. It is injected first, so site styles override it.
 
@@ -197,11 +207,9 @@ python3 -m http.server -d build-wasm/web 8000   # http://127.0.0.1:8000
 ## Known limitations
 
 - Server: two tabs on the same page instance stay consistent, but the first click after
-  switching tabs only resyncs that tab. No back-button page versions, no CSRF token (relies on
-  `SameSite=Lax`), in-memory sessions only. Server push has one event stream per page
-  instance, so a second tab on it gets no pushes (its next click resyncs it). Every open page
-  holds a server thread for its stream (the pool has 64).
-- WebAssembly: state lives in memory and is lost on reload (no persistence hook yet).
+  switching tabs only resyncs that tab. No back-button page versions. Server push has one
+  event stream per page instance, so a second tab on it gets no pushes (its next click
+  resyncs it). Every open page holds a server thread for its stream (the pool has 64).
 - htmx is loaded from unpkg on the server by default (`Application::options.htmx_src`);
   `Application::serve(path, body, type)` serves a copy of it (or any fixed file) instead.
 
