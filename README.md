@@ -31,10 +31,50 @@ mw::wasm::host().mount<Counter>("counter", counter_view);
 | 2 | `mw/page.hpp` | `Page`, `Session`, `PageRegistry`, `PageRuntime`: the host-neutral event cycle |
 | host | `mw/app.hpp` | `Application`: HTTP via cpp-httplib, sessions, `?N` page instances, htmx |
 | host | `mw/wasm.hpp` | `wasm::Host`: Emscripten bindings driven by `web/mw.js`, plus canvas drawing handles |
+| kit | `mw/app_kit.hpp` | `BasePage` (layout + nav), `form()`, `modal()`, `tabs()`, `data_table()`, `toast()`, `pagination()` |
 
-CMake targets: `mw_core` (layers 0-2), `mw_server`, `mw_wasm`.
+CMake targets: `mw_core` (layers 0-2), `mw_server`, `mw_wasm`, plus examples `demo`, `toaster`.
 Consume as a package (vcpkg or `cmake --install`): `find_package(mywicked CONFIG REQUIRED)`
 and link `mywicked::core`, `mywicked::server`, or `mywicked::wasm`.
+
+## Application kit (`mw/app_kit.hpp`)
+
+Ready-made building blocks for web apps — see [docs/app-kit.md](docs/app-kit.md):
+
+```cpp
+class MyPage : public mw::kit::BasePage {
+    std::string active_nav() const override { return "/"; }
+    std::vector<mw::kit::NavItem> nav_items() const override {
+        return {{"/", "Etusivu", "/"}, {"/about", "Tietoja", "/about"}};
+    }
+    void render_content(mw::Ui& ui) override {
+        mw::kit::ToastState toast;
+        mw::kit::toast(ui, toast);
+        // form, tabs, data_table, pagination, modal...
+    }
+};
+```
+
+Reference app: **`toaster`** (`examples/toaster.cpp`) — a toaster's web control panel
+built with app_kit, serving as an embedded-system demo (ESP32/Pi-class device).
+
+## Performance & size
+
+Measured on the `toaster` reference app (MinSizeRel build, x86-64 Linux, LTO + strip):
+
+| Metric | Value |
+|---|---|
+| Binary size (MinSizeRel, stripped, LTO) | **337 KiB** (154 KiB gzipped) |
+| Binary size (Release, stripped, LTO) | 561 KiB |
+| Binary size (Debug, no opt) | 8.8 MiB |
+| First page load (full HTML) | 10.6 KiB, **<1 ms** |
+| Event response (button click, delta HTML) | 489–2629 B, **<1 ms** |
+| Health-check API | 15 B, **<1 ms** |
+| WASM demo (wasm + js + mw.js, MinSizeRel) | 443 KiB raw, 183 KiB gzipped |
+| HTML per animation frame (canvas) | 0 B (direct canvas drawing) |
+
+Build optimized: `cmake -S . -B build -DCMAKE_BUILD_TYPE=MinSizeRel && cmake --build build -j`
+(LTO enabled automatically for Release/MinSizeRel; binaries stripped.)
 
 ## Documentation
 

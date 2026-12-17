@@ -12,6 +12,20 @@ if(EMSCRIPTEN)
   add_link_options(-fwasm-exceptions)
 endif()
 
+# ---- Optimizations (size + speed) ---------------------------------------------
+# LTO for optimized build types (Release, MinSizeRel, RelWithDebInfo).
+set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
+set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_MINSIZEREL ON)
+set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELWITHDEBINFO ON)
+
+# Native: strip release binaries automatically (smaller on disk / flash).
+if(NOT EMSCRIPTEN AND CMAKE_BUILD_TYPE MATCHES "Release|MinSizeRel")
+  set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} -s")
+  set(CMAKE_CXX_FLAGS_MINSIZEREL "${CMAKE_CXX_FLAGS_MINSIZEREL} -s")
+  set(CMAKE_EXE_LINKER_FLAGS_RELEASE "${CMAKE_EXE_LINKER_FLAGS_RELEASE} -s")
+  set(CMAKE_EXE_LINKER_FLAGS_MINSIZEREL "${CMAKE_EXE_LINKER_FLAGS_MINSIZEREL} -s")
+endif()
+
 # Layers 0-2, no I/O: shared by every host.
 add_library(mw_core src/html.cpp src/ui.cpp src/page.cpp)
 add_library(mywicked::core ALIAS mw_core)
@@ -32,7 +46,12 @@ if(EMSCRIPTEN)
   target_link_libraries(demo_wasm PRIVATE mw_wasm)
   target_link_options(demo_wasm PRIVATE
     -sMODULARIZE=1 -sEXPORT_ES6=1 -sEXPORT_NAME=createDemo
-    -sENVIRONMENT=web -sALLOW_MEMORY_GROWTH=1)
+    -sENVIRONMENT=web -sALLOW_MEMORY_GROWTH=1
+    # Size optimizations: strip dead code, minify JS, optimize WASM
+    -sSTRIP=1 -sASSERTIONS=0 -sSAFE_HEAP=0
+    --closure 0
+    -sEXPORTED_FUNCTIONS=['_main']
+    -flto)
   set_target_properties(demo_wasm PROPERTIES SUFFIX ".js" RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/web)
   add_custom_command(TARGET demo_wasm POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy
@@ -62,6 +81,10 @@ else()
   if(PROJECT_IS_TOP_LEVEL)
     add_executable(demo examples/demo_server.cpp)
     target_link_libraries(demo PRIVATE mw_server)
+
+    # Reference embedded app: toaster web UI.
+    add_executable(toaster examples/toaster.cpp)
+    target_link_libraries(toaster PRIVATE mw_server)
   endif()
 endif()
 
