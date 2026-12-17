@@ -82,6 +82,10 @@ class RedisSessionStore : public mw::SessionStore {
 };
 ```
 
+Note: `Session::save()` returns empty by default. To make `SessionStore` useful,
+subclass `Session` and override `save()` / `restore()` to serialize your session
+objects (e.g. `TodoList`), then use that subclass when constructing the session.
+
 ## Known limitations
 
 - Two tabs on the same page instance stay consistent, but the first click after

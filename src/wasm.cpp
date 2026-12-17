@@ -57,17 +57,50 @@ void Canvas2d::stroke_style(std::string_view css) { raw().set("strokeStyle", std
 void Canvas2d::line_width(double w) { raw().set("lineWidth", w); }
 void Canvas2d::fill_rect(double x, double y, double w, double h) { raw().call<void>("fillRect", x, y, w, h); }
 void Canvas2d::clear_rect(double x, double y, double w, double h) { raw().call<void>("clearRect", x, y, w, h); }
+void Canvas2d::stroke_rect(double x, double y, double w, double h) { raw().call<void>("strokeRect", x, y, w, h); }
 void Canvas2d::begin_path() { raw().call<void>("beginPath"); }
+void Canvas2d::close_path() { raw().call<void>("closePath"); }
 void Canvas2d::move_to(double x, double y) { raw().call<void>("moveTo", x, y); }
 void Canvas2d::line_to(double x, double y) { raw().call<void>("lineTo", x, y); }
+void Canvas2d::quadratic_curve_to(double cx, double cy, double x, double y) { raw().call<void>("quadraticCurveTo", cx, cy, x, y); }
+void Canvas2d::bezier_curve_to(double c1x, double c1y, double c2x, double c2y, double x, double y) { raw().call<void>("bezierCurveTo", c1x, c1y, c2x, c2y, x, y); }
 void Canvas2d::arc(double x, double y, double r, double a0, double a1) { raw().call<void>("arc", x, y, r, a0, a1); }
+void Canvas2d::arc_to(double x1, double y1, double x2, double y2, double r) { raw().call<void>("arcTo", x1, y1, x2, y2, r); }
+void Canvas2d::ellipse(double x, double y, double rx, double ry, double rot, double a0, double a1) { raw().call<void>("ellipse", x, y, rx, ry, rot, a0, a1); }
+void Canvas2d::rect(double x, double y, double w, double h) { raw().call<void>("rect", x, y, w, h); }
 void Canvas2d::fill() { raw().call<void>("fill"); }
 void Canvas2d::stroke() { raw().call<void>("stroke"); }
+void Canvas2d::clip() { raw().call<void>("clip"); }
 void Canvas2d::fill_text(std::string_view text, double x, double y) {
     raw().call<void>("fillText", std::string(text), x, y);
 }
+void Canvas2d::stroke_text(std::string_view text, double x, double y) {
+    raw().call<void>("strokeText", std::string(text), x, y);
+}
+void Canvas2d::save() { raw().call<void>("save"); }
+void Canvas2d::restore() { raw().call<void>("restore"); }
+void Canvas2d::translate(double x, double y) { raw().call<void>("translate", x, y); }
+void Canvas2d::scale(double x, double y) { raw().call<void>("scale", x, y); }
+void Canvas2d::rotate(double angle) { raw().call<void>("rotate", angle); }
+void Canvas2d::set_font(std::string_view font) { raw().set("font", std::string(font)); }
+void Canvas2d::set_global_alpha(double alpha) { raw().set("globalAlpha", alpha); }
+void Canvas2d::set_line_dash(double offset, std::vector<double> dashes) {
+    auto arr = emscripten::val::array();
+    for (double d : dashes) arr.call<void>("push", d);
+    raw().call<void>("setLineDash", arr);
+    raw().set("lineDashOffset", offset);
+}
 
 Canvas2d canvas2d(std::string_view dom_id) { return Canvas2d(dom_id); }
+
+void WebGL::clear_color(double r, double g, double b, double a) { raw().call<void>("clearColor", r, g, b, a); }
+void WebGL::clear() { raw().call<void>("clear", raw().get("COLOR_BUFFER_BIT")); }
+void WebGL::viewport(int x, int y, int w, int h) { raw().call<void>("viewport", x, y, w, h); }
+void WebGL::enable(unsigned cap) { raw().call<void>("enable", cap); }
+void WebGL::disable(unsigned cap) { raw().call<void>("disable", cap); }
+void WebGL::blend_func(unsigned src, unsigned dst) { raw().call<void>("blendFunc", src, dst); }
+
+WebGL webgl(std::string_view dom_id) { return WebGL(dom_id); }
 
 void on_canvas_attached(CanvasAttachHandler handler) { canvas_handlers().push_back(std::move(handler)); }
 

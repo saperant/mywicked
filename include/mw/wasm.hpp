@@ -70,19 +70,56 @@ public:
     void line_width(double w);
     void fill_rect(double x, double y, double w, double h);
     void clear_rect(double x, double y, double w, double h);
+    void stroke_rect(double x, double y, double w, double h);
     void begin_path();
+    void close_path();
     void move_to(double x, double y);
     void line_to(double x, double y);
+    void quadratic_curve_to(double cx, double cy, double x, double y);
+    void bezier_curve_to(double c1x, double c1y, double c2x, double c2y, double x, double y);
     void arc(double x, double y, double r, double a0, double a1);
+    void arc_to(double x1, double y1, double x2, double y2, double r);
+    void ellipse(double x, double y, double rx, double ry, double rotation, double a0, double a1);
+    void rect(double x, double y, double w, double h);
     void fill();
     void stroke();
+    void clip();
     void fill_text(std::string_view text, double x, double y);
+    void stroke_text(std::string_view text, double x, double y);
+    void save();
+    void restore();
+    void translate(double x, double y);
+    void scale(double x, double y);
+    void rotate(double angle);
+    void set_font(std::string_view font);
+    void set_global_alpha(double alpha);
+    void set_line_dash(double offset, std::vector<double> dashes);
 
 private:
     std::string dom_id_;
 };
 
 Canvas2d canvas2d(std::string_view dom_id);
+
+// Thin WebGL2 wrapper over canvas(dom_id).context("webgl2"). raw() returns the
+// WebGL2RenderingContext (emscripten::val) for everything else.
+class WebGL {
+public:
+    explicit WebGL(std::string_view dom_id) : dom_id_(dom_id) {}
+
+    emscripten::val raw() { return canvas(dom_id_).context("webgl2"); }
+    void clear_color(double r, double g, double b, double a);
+    void clear();
+    void viewport(int x, int y, int w, int h);
+    void enable(unsigned cap);
+    void disable(unsigned cap);
+    void blend_func(unsigned src, unsigned dst);
+
+private:
+    std::string dom_id_;
+};
+
+WebGL webgl(std::string_view dom_id);
 
 // Registers a handler called with the DOM id of every <canvas> element that
 // appears or is replaced by a region swap (web/mw.js reports them via

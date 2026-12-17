@@ -141,15 +141,16 @@ function mount(mod, mounts, host, page, params) {
   const fire = (elt) => {
     const question = elt.getAttribute('hx-confirm');
     if (question && !window.confirm(question)) return;
-    // Widgets post to "mw:<root>/<widget id>".
-    const target = elt.getAttribute('hx-post').split('/').pop();
+    // Widgets fire to "mw:<root>/<widget id>" via hx-post, hx-get, or hx-delete.
+    const url = elt.getAttribute('hx-post') || elt.getAttribute('hx-get') || elt.getAttribute('hx-delete');
+    const target = url.split('/').pop();
     apply(mod.event(rootId, target, collectValues(document.getElementById(rootId))));
   };
 
   const lastValue = new WeakMap();
   const timers = new WeakMap();
   const onEvent = (e) => {
-    const elt = e.target.closest?.('[hx-post]');
+    const elt = e.target.closest?.('[hx-post],[hx-get],[hx-delete]');
     if (!elt || !host.contains(elt)) return;
     for (const t of parseTriggers(elt)) {
       if (t.event !== e.type || (t.key && e.key !== t.key)) continue;

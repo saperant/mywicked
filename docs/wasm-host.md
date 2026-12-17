@@ -47,6 +47,10 @@ class TodoPage : public mw::Page {
 
 Opt out per mount: `mw.mount(el, 'todo', { persist: false })`.
 
+Widget state (`ui.state<T>()`) is **not** persisted — it resets on reload. This is
+deliberate: widget state is transient UI state (e.g. "this row is in edit mode"),
+while page and session state are the data you want to keep.
+
 ## JavaScript side
 
 ```js

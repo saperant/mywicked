@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install CMake and compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake g++
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build -j
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+  wasm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup Emscripten
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 3.1.61
+      - name: Configure (WASM)
+        run: emcmake cmake -S . -B build-wasm -DCMAKE_BUILD_TYPE=MinSizeRel
+      - name: Build (WASM)
+        run: cmake --build build-wasm -j
+      - name: Test (WASM, node)
+        run: ctest --test-dir build-wasm --output-on-failure
