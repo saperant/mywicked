@@ -62,11 +62,31 @@ constexpr std::string_view kJs = R"js(
     }
     syncTitle();
   };
+  // Server push via long-polling: GET the event URL with ?since=<generation>,
+  // apply the response, then re-poll immediately. Each poll holds a server
+  // thread for at most ~5 s; 204 means nothing new, 410 means the page expired.
   const m = meta();
-  if (m && m.dataset.events && window.EventSource) {
-    const es = new EventSource(m.dataset.events);
-    es.addEventListener('mw', (e) => apply(e.data));
-    es.addEventListener('gone', () => es.close());
+  if (m && m.dataset.events) {
+    let since = 0;
+    let polling = true;
+    const poll = async () => {
+      while (polling) {
+        try {
+          const r = await fetch(m.dataset.events + '?since=' + since);
+          if (r.status === 410) { polling = false; return; }
+          if (r.status === 200) {
+            apply(await r.text());
+            const cur = meta();
+            if (cur) since = Number(cur.dataset.version) || since;
+          }
+        } catch (_) { /* network error: retry after a pause */ }
+        if (!polling) return;
+        await new Promise(r => setTimeout(r, 100));
+      }
+    };
+    poll();
+    // Stop polling when the page is hidden for a long time is left to the browser's
+    // fetch lifecycle; the server times out idle polls in ~5 s.
   }
   document.addEventListener('htmx:responseError', (e) => {
     let box = document.getElementById('mw-error');
@@ -186,19 +206,6 @@ html::Node meta_node(std::string_view title, std::uint64_t version, int page_id,
                  attr("data-events", std::format("/_mw/{}/events", page_id)));
     if (!csrf_token.empty()) n.set(attr("data-csrf", std::string(csrf_token)));
     return n;
-}
-
-// One server-sent event; every line of the payload becomes a data: line.
-std::string sse(std::string_view event, std::string_view data) {
-    std::string out = std::format("event: {}\n", event);
-    while (!data.empty()) {
-        auto nl = data.find('\n');
-        out += "data: ";
-        out += data.substr(0, nl);
-        out += '\n';
-        data = nl == std::string_view::npos ? std::string_view() : data.substr(nl + 1);
-    }
-    return out + "\n";
 }
 
 }  // namespace
@@ -451,9 +458,10 @@ struct Application::Impl {
         persist_session(cookie_value(req, kCookie), *entry);
     }
 
-    // GET /_mw/<page>/events: pushes what invalidate() changed. Multiple streams
-    // per page instance (one per browser tab) all receive the fan-out; each tracks
-    // the last generation it sent.
+    // GET /_mw/<page>/events?since=G: long-poll for the next invalidate after
+    // generation G. Returns the changed regions (200) or 204 (timeout, ~5 s).
+    // The client re-polls immediately, so each request holds a server thread for
+    // at most a few seconds instead of for the whole time the tab is open.
     void handle_events(const httplib::Request& req, httplib::Response& res) {
         auto page_id = parse_int(req.matches[1].str());
         auto entry = find_session(req);
@@ -462,44 +470,39 @@ struct Application::Impl {
             std::lock_guard lock(entry->mtx);
             if (auto it = entry->pages.find(*page_id); it != entry->pages.end()) push = it->second.push;
         }
-        if (!push) {  // the page expired: tell the browser to stop reconnecting
-            res.set_content(sse("gone", ""), "text/event-stream");
+        if (!push) {  // the page expired
+            res.status = 410;  // Gone: client stops polling
             return;
         }
-        // This stream's last-sent generation, starting at the current one so the
-        // first wait only fires on the next invalidate (not an immediate replay).
-        std::uint64_t last_sent;
+        std::uint64_t since = 0;
+        if (auto it = req.params.find("since"); it != req.params.end())
+            std::from_chars(it->second.data(), it->second.data() + it->second.size(), since);
+
+        std::uint64_t gen;
         {
-            std::lock_guard lock(push->mtx);
-            last_sent = push->generation;
+            std::unique_lock lock(push->mtx);
+            push->cv.wait_for(lock, std::chrono::seconds(5), [&] { return push->generation > since; });
+            gen = push->generation;
         }
+        if (gen <= since) {  // timeout: nothing new
+            res.status = 204;
+            return;
+        }
+        std::lock_guard lock(entry->mtx);
+        auto it = entry->pages.find(*page_id);
+        if (it == entry->pages.end()) {
+            res.status = 410;
+            return;
+        }
+        auto html_out = guarded_refresh(*it->second.runtime);
+        if (html_out.empty()) {  // another poller already rendered this generation
+            res.status = 204;
+            return;
+        }
+        auto meta = meta_node(it->second.runtime->title(), it->second.runtime->version(), *page_id, entry->csrf_token);
+        meta.set(html::hx::swap_oob());
         res.set_header("Cache-Control", "no-store");
-        res.set_header("X-Accel-Buffering", "no");
-        int id = *page_id;
-        res.set_chunked_content_provider("text/event-stream", [this, entry, push, last_sent, id](size_t, httplib::DataSink& sink) mutable {
-            {
-                std::unique_lock lock(push->mtx);
-                push->cv.wait_for(lock, std::chrono::seconds(15), [&] { return push->generation > last_sent; });
-                if (push->generation == last_sent) return sink.write(": keepalive\n\n", 13);
-                last_sent = push->generation;
-            }
-            std::string out;
-            {
-                std::lock_guard lock(entry->mtx);
-                auto it = entry->pages.find(id);
-                if (it == entry->pages.end()) {
-                    out = sse("gone", "");
-                    sink.write(out.data(), out.size());
-                    return false;
-                }
-                auto up = guarded_refresh(*it->second.runtime);
-                if (up.empty()) return true;
-                auto meta = meta_node(it->second.runtime->title(), it->second.runtime->version(), id, entry->csrf_token);
-                meta.set(html::hx::swap_oob());
-                out = sse("mw", up + html::to_string(meta));
-            }
-            return sink.write(out.data(), out.size());
-        });
+        res.set_content(html_out + html::to_string(meta), "text/html; charset=utf-8");
     }
 
     static std::string guarded_refresh(PageRuntime& runtime) {

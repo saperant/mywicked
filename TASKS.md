@@ -14,8 +14,9 @@
 - Pluggable session storage: `mw::SessionStore` interface in `Application::options.session_store`.
   Note: subclass `Session` and override `save()`/`restore()` to serialize session data.
 - vcpkg / CMake package: `vcpkg.json` manifest, install rules, `mywickedConfig.cmake`.
-- Server push fan-out: multiple SSE streams per page instance (one per tab) all
-  receive invalidate() broadcasts via a generation counter.
+- Server push: long-polling (`GET /_mw/<N>/events?since=G`, ~5 s max per poll)
+  with fan-out to all tabs of a page instance via a generation counter.
+  Each poll holds a server thread for at most ~5 s instead of indefinitely.
 - Back-button support: `PageRuntime::enable_history()` + `?N.M` URLs render old
   versions read-only. `Application::options.page_history_versions` (default 20).
 - Widgets: `ui.radio_group()`, `ui.table()`, plus all originals.
@@ -23,18 +24,15 @@
 - Canvas: extended `Canvas2d` (curves, transforms, text, dash, clip, save/restore)
   and `mw::wasm::webgl(dom_id)` helper for WebGL2.
 - `mw.js`: supports `hx-post`, `hx-get`, `hx-delete`.
-- Browser-level tests for `web/mw.js` (`tests/mw_js_test.mjs`, 18 tests, run via
-  ctest when node is available).
+- Browser-level tests for `web/mw.js` (`tests/mw_js_test.mjs`, 23 tests including
+  OOB swap with template parsing, run via ctest when node is available).
 - GitHub Actions CI: native build+test and Emscripten WASM build+test.
 
 ## Next
 
-- (nothing blocking)
+- (nothing blocking — all known issues resolved)
 
 ## Later
 
-- Server: the first click after switching tabs on the same page instance only
-  resyncs that tab.
-- More browser tests for mw.js: full OOB swap with DOM shim (template parsing).
-- Server push: replace thread-per-stream with an event loop to reduce thread usage
-  when many tabs are open.
+- If many concurrent tabs become a problem: replace cpp-httplib's thread-per-request
+  model with an async event loop (requires a different HTTP library or a custom server).

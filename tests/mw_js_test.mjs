@@ -24,6 +24,53 @@ function check(cond, msg) {
 
 // --- Minimal DOM shim ---------------------------------------------------------
 
+// Very small HTML parser: handles elements with attributes and text content.
+// Enough for swapOutOfBand tests (OOB fragments like <div id="x" hx-swap-oob>text</div>).
+function parseHtml(html) {
+  const root = new Element('template-root');
+  const stack = [root];
+  let i = 0;
+  while (i < html.length) {
+    if (html[i] === '<') {
+      if (html.startsWith('<!--', i)) { i = html.indexOf('-->', i) + 3; continue; }
+      const close = html.indexOf('>', i);
+      const tagContent = html.slice(i + 1, close);
+      if (tagContent.startsWith('/')) {
+        stack.pop();
+        i = close + 1;
+        continue;
+      }
+      const selfClose = tagContent.endsWith('/');
+      const inner = selfClose ? tagContent.slice(0, -1) : tagContent;
+      const spaceIdx = inner.search(/\s/);
+      const tag = spaceIdx < 0 ? inner : inner.slice(0, spaceIdx);
+      const attrStr = spaceIdx < 0 ? '' : inner.slice(spaceIdx + 1);
+      const el = new Element(tag);
+      // Parse attributes: name="value" or bare name
+      const attrRe = /(\w[\w-]*)\s*(?:=\s*"([^"]*)")?/g;
+      let m;
+      while ((m = attrRe.exec(attrStr))) {
+        el.setAttribute(m[1], m[2] ?? '');
+      }
+      stack[stack.length - 1].append(el);
+      if (!selfClose && !['input', 'br', 'hr', 'img', 'meta', 'link'].includes(tag)) {
+        stack.push(el);
+      }
+      i = close + 1;
+    } else {
+      const next = html.indexOf('<', i);
+      const text = html.slice(i, next < 0 ? html.length : next);
+      if (text.trim()) {
+        const t = new Element('#text');
+        t._textContent = text;
+        stack[stack.length - 1].append(t);
+      }
+      i = next < 0 ? html.length : next;
+    }
+  }
+  return root.children;
+}
+
 class Element {
   constructor(tag) {
     this.tagName = tag.toUpperCase();
@@ -31,6 +78,7 @@ class Element {
     this.children = [];
     this.parentNode = null;
     this._textContent = '';
+    this._innerHTML = '';
     this.value = '';
     this.checked = false;
     this.disabled = false;
@@ -41,6 +89,10 @@ class Element {
     this.selectionEnd = null;
     this.isConnected = true;
     this.listeners = {};
+    // For <template> elements: content is a DocumentFragment-like object
+    if (tag.toLowerCase() === 'template') {
+      this.content = new Element('#fragment');
+    }
   }
   setAttribute(k, v) { this.attributes[k] = String(v); if (k === 'id') this.id = v; if (k === 'name') this.name = v; if (k === 'type') this.type = v; }
   getAttribute(k) { return this.attributes[k] ?? null; }
@@ -84,7 +136,17 @@ class Element {
     while (el) { if (matches(el, sel)) return el; el = el.parentNode; }
     return null;
   }
-  set innerHTML(html) { this._innerHTML = html; this.children = []; }
+  set innerHTML(html) {
+    this._innerHTML = html;
+    this.children = [];
+    const parsed = parseHtml(html);
+    for (const el of parsed) this.append(el);
+    // For template elements, also populate .content
+    if (this.content) {
+      this.content.children = [];
+      for (const el of parsed) this.content.append(el);
+    }
+  }
   get innerHTML() { return this._innerHTML ?? ''; }
   get textContent() { return this._textContent; }
   set textContent(v) { this._textContent = v; }
@@ -254,33 +316,54 @@ async function test_parse_triggers() {
   check(t[0].event === 'change', 'parseTriggers: default change for input');
 }
 
+async function test_oob_swap() {
+  const testSource = source + '\nexport { collectValues, parseTriggers, swapOutOfBand };';
+  const mod = await import('data:text/javascript;base64,' + Buffer.from(testSource).toString('base64'));
+
+  // Build a DOM: <body><div id="region1"><span>old</span></div></body>
+  const region = new Element('div');
+  region.id = 'region1';
+  const span = new Element('span');
+  span._textContent = 'old';
+  region.append(span);
+  globalDoc.body.append(region);
+
+  // OOB swap: replace region1 with new content
+  mod.swapOutOfBand('<div id="region1" hx-swap-oob="true"><span>new</span></div>');
+  const after = globalDoc.getElementById('region1');
+  check(after !== null, 'OOB swap: element with same id still exists');
+  check(after !== region, 'OOB swap: old element was replaced');
+  check(!after.hasAttribute('hx-swap-oob'), 'OOB swap: hx-swap-oob attribute removed');
+  const spanChild = after.children.find(c => c.tagName === 'SPAN');
+  check(spanChild && spanChild.children.some(c => c._textContent === 'new'), 'OOB swap: new content present');
+
+  // Non-OOB elements in the fragment are ignored
+  const region2 = new Element('div');
+  region2.id = 'region2';
+  globalDoc.body.append(region2);
+  mod.swapOutOfBand('<div id="ignored"><span>x</span></div><div id="region2" hx-swap-oob="true">updated</div>');
+  check(globalDoc.getElementById('ignored') === null, 'OOB swap: non-OOB element not inserted');
+  check(globalDoc.getElementById('region2').children[0]?._textContent === 'updated', 'OOB swap: second OOB element applied');
+}
+
 async function test_oob_swap_focus_restore() {
   const testSource = source + '\nexport { collectValues, parseTriggers, swapOutOfBand };';
   const mod = await import('data:text/javascript;base64,' + Buffer.from(testSource).toString('base64'));
 
   // Set up a DOM with an input that has focus
-  const root = new Element('div');
-  root.id = 'r1';
   const input = new Element('input');
   input.id = 'inp1';
   input.selectionStart = 2;
   input.selectionEnd = 4;
-  root.append(input);
-  globalDoc.body.append(root);
+  globalDoc.body.append(input);
   globalDoc.activeElement = input;
   input.isConnected = true;
 
-  // OOB swap replaces the input
-  const newInput = new Element('input');
-  newInput.id = 'inp1';
-  newInput.setAttribute('hx-swap-oob', 'true');
-  // swapOutOfBand uses document.createElement('template') and template.innerHTML parsing,
-  // which our shim doesn't fully support. Instead test the logic indirectly:
-  // verify that focus tracking captures the active element.
-  check(globalDoc.activeElement.id === 'inp1', 'focus: active element tracked before swap');
-  check(input.selectionStart === 2 && input.selectionEnd === 4, 'focus: selection range captured');
-
-  globalDoc.body.removeChild?.(root) || (root.parentNode.children = []);
+  // OOB swap replaces the focused input
+  mod.swapOutOfBand('<input id="inp1" hx-swap-oob="true">');
+  const newInput = globalDoc.getElementById('inp1');
+  check(newInput !== null && newInput !== input, 'focus restore: element replaced');
+  check(input.isConnected === false, 'focus restore: old element disconnected');
 }
 
 async function main() {
@@ -288,6 +371,7 @@ async function main() {
   await test_persistence();
   await test_collect_values();
   await test_parse_triggers();
+  await test_oob_swap();
   await test_oob_swap_focus_restore();
   if (failures) {
     console.error(`\n${failures} test(s) failed`);

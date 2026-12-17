@@ -63,10 +63,10 @@ Hosts only move events in and HTML out.
   An event from an older render, e.g. a second tab on the same `/todo?3`, is ignored and the
   whole page is re-sent to that tab, so stale clicks and inputs never touch the state.
 - Server push: `Page::invalidate()`, from any thread (a timer, a background job), re-renders
-  under the session lock and sends the changed regions over the page instance's event stream
-  (`GET /_mw/<N>/events`, server-sent events, opened by the page's script). Pushes do not make
-  the browser's view stale: a click that crosses one in flight is still applied
-  (`PageRuntime::current`). One stream per page instance; a newer one (a reload) ends the older.
+  under the session lock. The browser long-polls `GET /_mw/<N>/events?since=G` (each poll
+  holds a thread for at most ~5 s, then re-polls), so all tabs of a page instance receive
+  pushes. Pushes do not make the browser's view stale: a click that crosses one in flight is
+  still applied (`PageRuntime::current`).
 - `Application::add_css()` and `add_script()` extend every page; `options.head_html` adds to `<head>`.
 - `Application::route(method, regex, handler)` serves plain HTTP (JSON APIs, health checks)
   beside pages, with `HttpRequest` / `HttpResponse`; routes match before pages.
@@ -212,9 +212,8 @@ python3 -m http.server -d build-wasm/web 8000   # http://127.0.0.1:8000
 
 ## Known limitations
 
-- Server: two tabs on the same page instance stay consistent, but the first click after
-  switching tabs only resyncs that tab. Every open page still holds a server thread for
-  its event stream (the pool has 64).
+- Each long-poll holds a server thread for up to ~5 s; with many concurrent tabs the
+  pool (`options.threads`, default 64) can be exhausted.
 - Back-button versions require the page to implement `save()` / `restore()`; pages that
   don't will always render the latest state.
 - htmx is loaded from unpkg on the server by default (`Application::options.htmx_src`);

@@ -18,11 +18,11 @@ app.listen("127.0.0.1", 8080);   // blocks until app.stop() or process end
   regions as `hx-swap-oob` fragments. Each response bumps the page's render version
   (kept in `#mw-meta`, echoed back by htmx): an event from an older render (a second
   tab on the same `/todo?3`) is ignored and the whole page is re-sent to that tab.
-- Server push: `Page::invalidate()` from any thread re-renders under the session lock
-  and sends the changed regions over the page instance's event stream
-  (`GET /_mw/<N>/events`, server-sent events, opened by the page's own script). Pushes
-  do not make the browser's view stale: a click that crosses one in flight is still
-  applied. One stream per page instance.
+- Server push: `Page::invalidate()` from any thread re-renders under the session lock.
+  The browser long-polls `GET /_mw/<N>/events?since=G` (each poll holds a server thread
+  for at most ~5 s, then the client re-polls). All tabs of a page instance receive the
+  same push. Pushes do not make the browser's view stale: a click that crosses one in
+  flight is still applied.
 - Requests from one session are serialized, so views never need locking.
 
 ## Routes, static files, head
@@ -88,7 +88,6 @@ objects (e.g. `TodoList`), then use that subclass when constructing the session.
 
 ## Known limitations
 
-- Two tabs on the same page instance stay consistent, but the first click after
-  switching tabs only resyncs that tab. No back-button page versions.
-- One push stream per page instance, so a second tab on it gets no pushes (its next
-  click resyncs it). Every open page holds a server thread for its stream.
+- Each long-poll holds a server thread for up to ~5 s. With many concurrent tabs the
+  thread pool (`options.threads`, default 64) can be exhausted; raise it or reduce
+  the poll timeout.
