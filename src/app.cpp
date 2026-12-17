@@ -76,17 +76,18 @@ constexpr std::string_view kJs = R"js(
 })();
 )js";
 
-// Invalidation from any thread, waited on by the page's event stream.
+// Invalidation from any thread, fanned out to every connected event stream of
+// this page instance (one per browser tab). Each stream tracks the last
+// generation it sent; poke() bumps the generation and wakes all waiters.
 struct Push {
     std::mutex mtx;
     std::condition_variable cv;
-    bool dirty = false;
-    std::uint64_t stream = 0;  // the connected stream; a newer one replaces it
+    std::uint64_t generation = 0;
 
     void poke() {
         {
             std::lock_guard lock(mtx);
-            dirty = true;
+            ++generation;
         }
         cv.notify_all();
     }
@@ -333,11 +334,22 @@ struct Application::Impl {
         std::lock_guard lock(entry->mtx);
 
         // Wicket-style URLs: a bare numeric key (`/todo?3`) names the page instance.
+        // `?3.7` names page instance 3 at version 7 (back button).
         std::optional<int> page_id;
+        std::optional<std::uint64_t> page_version;
         Params params;
         for (const auto& [k, v] : req.params) {
             if (auto n = v.empty() ? parse_int(k) : std::nullopt) {
                 page_id = n;
+            } else if (auto dot = k.find('.'); dot != std::string::npos) {
+                auto pid = parse_int(k.substr(0, dot));
+                auto ver = parse_int(k.substr(dot + 1));
+                if (pid && ver && *ver > 0) {
+                    page_id = *pid;
+                    page_version = static_cast<std::uint64_t>(*ver);
+                } else {
+                    params.insert_or_assign(k, v);
+                }
             } else {
                 params.insert_or_assign(k, v);
             }
@@ -362,6 +374,7 @@ struct Application::Impl {
                 .event_url = event_url(id), .params = std::move(params), .request = request_info(req)};
             PageSlot slot{std::make_unique<PageRuntime>(factory(), entry->session, std::move(opts)), path,
                           ++entry->tick};
+            if (app.options.page_history_versions > 0) slot.runtime->enable_history(app.options.page_history_versions);
             slot.runtime->on_invalidate([push = slot.push] { push->poke(); });
             entry->pages[id] = std::move(slot);
             evict_pages(*entry);
@@ -370,7 +383,10 @@ struct Application::Impl {
         }
 
         runtime->set_request(request_info(req));
-        auto up = runtime->render();
+        // Back-button: ?N.M renders version M of page N (read-only snapshot).
+        PageRuntime::Update up = page_version && runtime->has_version(*page_version)
+                                      ? runtime->render_at(*page_version)
+                                      : runtime->render();
         add_cookies(res, up.cookies);
         if (!up.redirect.empty()) {
             res.set_redirect(up.redirect);
@@ -435,8 +451,9 @@ struct Application::Impl {
         persist_session(cookie_value(req, kCookie), *entry);
     }
 
-    // GET /_mw/<page>/events: pushes what invalidate() changed. One stream per page
-    // instance; a newer one (a reload, another tab) ends the older.
+    // GET /_mw/<page>/events: pushes what invalidate() changed. Multiple streams
+    // per page instance (one per browser tab) all receive the fan-out; each tracks
+    // the last generation it sent.
     void handle_events(const httplib::Request& req, httplib::Response& res) {
         auto page_id = parse_int(req.matches[1].str());
         auto entry = find_session(req);
@@ -449,22 +466,22 @@ struct Application::Impl {
             res.set_content(sse("gone", ""), "text/event-stream");
             return;
         }
-        std::uint64_t mine;
+        // This stream's last-sent generation, starting at the current one so the
+        // first wait only fires on the next invalidate (not an immediate replay).
+        std::uint64_t last_sent;
         {
             std::lock_guard lock(push->mtx);
-            mine = ++push->stream;
+            last_sent = push->generation;
         }
-        push->cv.notify_all();
         res.set_header("Cache-Control", "no-store");
         res.set_header("X-Accel-Buffering", "no");
         int id = *page_id;
-        res.set_chunked_content_provider("text/event-stream", [this, entry, push, mine, id](size_t, httplib::DataSink& sink) {
+        res.set_chunked_content_provider("text/event-stream", [this, entry, push, last_sent, id](size_t, httplib::DataSink& sink) mutable {
             {
                 std::unique_lock lock(push->mtx);
-                push->cv.wait_for(lock, std::chrono::seconds(15), [&] { return push->dirty || push->stream != mine; });
-                if (push->stream != mine) return false;
-                if (!push->dirty) return sink.write(": keepalive\n\n", 13);
-                push->dirty = false;
+                push->cv.wait_for(lock, std::chrono::seconds(15), [&] { return push->generation > last_sent; });
+                if (push->generation == last_sent) return sink.write(": keepalive\n\n", 13);
+                last_sent = push->generation;
             }
             std::string out;
             {

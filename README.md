@@ -78,6 +78,10 @@ Hosts only move events in and HTML out.
   validated server-side; mismatches get HTTP 403.
 - Pluggable session storage: set `options.session_store` to a `mw::SessionStore` subclass
   to persist sessions externally (Redis, database, …). The default is in-memory only.
+- Back-button support: `?N.M` URLs render version M of page instance N (Wicket-style).
+  Enabled by default with `options.page_history_versions = 20`; set to 0 to disable.
+  Requires the page to implement `save()` / `restore()`.
+- Server push fans out to every connected tab of a page instance, not just one stream.
 
 ## WebAssembly host
 
@@ -100,6 +104,8 @@ ui.unmount();
   `Session::restore()` to serialize state. `web/mw.js` persists it to `localStorage`
   (debounced, keyed by page name + mount id), so reloads keep state. Opt out per mount
   with `{ persist: false }`.
+- **Async data**: `mw::wasm::fetch_json(url, [](emscripten::val data) { ...; invalidate(); })`
+  fetches JSON in the browser and re-renders when it arrives.
 - Widget CSS is scoped to `.mw-root` and derived from `currentColor`, so embedded UIs pick up
   the site's font and colors. It is injected first, so site styles override it.
 
@@ -173,8 +179,8 @@ Duplicate IDs in one scope throw. Use `push_id(item.id)` in loops; never loop in
 are added or moved around them (for views generated from data, whose shape changes).
 
 Widgets: `button`, `input_text`, `input_number` (clamped), `checkbox`, `select` (posts on
-change), `textarea`, `link`, `canvas` (drawn on in WebAssembly, see below), `action` on any
-element.
+change), `radio_group`, `textarea`, `link`, `table`, `canvas` (drawn on in WebAssembly, see
+below), `action` on any element.
 
 Any element can fire like a button: `if (ui.action("row-7", tr)) ...` gives it an id and an
 `hx-post`; `ui.value("name")` reads what the event carried (inputs, `hx-vals`).
@@ -207,9 +213,10 @@ python3 -m http.server -d build-wasm/web 8000   # http://127.0.0.1:8000
 ## Known limitations
 
 - Server: two tabs on the same page instance stay consistent, but the first click after
-  switching tabs only resyncs that tab. No back-button page versions. Server push has one
-  event stream per page instance, so a second tab on it gets no pushes (its next click
-  resyncs it). Every open page holds a server thread for its stream (the pool has 64).
+  switching tabs only resyncs that tab. Every open page still holds a server thread for
+  its event stream (the pool has 64).
+- Back-button versions require the page to implement `save()` / `restore()`; pages that
+  don't will always render the latest state.
 - htmx is loaded from unpkg on the server by default (`Application::options.htmx_src`);
   `Application::serve(path, body, type)` serves a copy of it (or any fixed file) instead.
 

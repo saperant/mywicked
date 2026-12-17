@@ -415,6 +415,79 @@ static void test_save_restore() {
     CHECK(contains(rt3.render().html, "n=0"));
 }
 
+static void test_page_version_history() {
+    mw::Session session;
+    auto page = std::make_unique<PersistPage>();
+    auto* p = page.get();
+    mw::PageRuntime rt(std::move(page), session, {});
+    rt.enable_history(10);
+
+    rt.render();
+    p->n = 1;
+    rt.handle({.target = "x"});  // version 2
+    p->n = 2;
+    rt.handle({.target = "x"});  // version 3
+    CHECK(rt.version() == 3);
+    CHECK(rt.has_version(1));
+    CHECK(rt.has_version(2));
+    CHECK(rt.has_version(3));
+
+    // render_at(2) shows the state as of version 2 without changing current version.
+    auto up = rt.render_at(2);
+    CHECK(contains(up.html, "n=1"));
+    CHECK(rt.version() == 3);  // version unchanged
+
+    // render_at with unknown version falls back to latest.
+    auto up2 = rt.render_at(99);
+    CHECK(contains(up2.html, "n=2"));
+
+    // History is capped.
+    mw::PageRuntime rt2(std::make_unique<PersistPage>(), session, {});
+    rt2.enable_history(2);
+    for (int i = 0; i < 5; ++i) rt2.handle({.target = "x"});
+    CHECK(rt2.version() == 5);
+    CHECK(!rt2.has_version(1));
+    CHECK(!rt2.has_version(2));
+    CHECK(rt2.has_version(4));
+    CHECK(rt2.has_version(5));
+}
+
+static void test_radio_group() {
+    std::string v = "a";
+    Harness app{[&](mw::Ui& ui) {
+        ui.radio_group("Pick", v, {{"a", "Apple"}, {"b", "Banana"}, {"c", "Cherry"}});
+    }};
+    auto page = app.open();
+    CHECK(contains(page, R"(type="radio")"));
+    CHECK(contains(page, R"(value="a" checked)"));
+    CHECK(contains(page, R"(hx-trigger="change")"));
+    CHECK(contains(page, ">Banana</label>"));
+    // Find the group name (the shared name attribute of all radios)
+    auto pos = page.find(R"(type="radio")");
+    auto name_start = page.find("name=\"", pos) + 6;
+    auto group_name = page.substr(name_start, page.find('"', name_start) - name_start);
+    app.fire({.target = "x", .values = {{group_name, "b"}}});
+    CHECK(v == "b");
+    app.fire({.target = "x", .values = {{group_name, "zzz"}}});  // not an option
+    CHECK(v == "b");
+}
+
+static void test_table() {
+    Harness app{[&](mw::Ui& ui) {
+        ui.table({"Name", "Age"}, [&](auto add_row) {
+            add_row({h::td("Alice"), h::td("30")});
+            add_row({h::td("Bob"), h::td("25")});
+        });
+    }};
+    auto page = app.open();
+    CHECK(contains(page, "<table"));
+    CHECK(contains(page, "<th>Name</th>"));
+    CHECK(contains(page, "<th>Age</th>"));
+    CHECK(contains(page, "<td>Alice</td>"));
+    CHECK(contains(page, "<td>25</td>"));
+    CHECK(contains(page, "</table>"));
+}
+
 static void test_canvas_widget() {
     std::string canvas_id;
     int w = 320;
@@ -475,6 +548,9 @@ int main() {
     test_duplicate_ids_throw();
     test_widget_state_lifetime();
     test_save_restore();
+    test_page_version_history();
+    test_radio_group();
+    test_table();
     test_canvas_widget();
     if (failures) {
         std::cerr << failures << " check(s) failed\n";

@@ -72,6 +72,13 @@ if(PROJECT_IS_TOP_LEVEL)
   add_executable(mw_tests tests/tests.cpp)
   target_link_libraries(mw_tests PRIVATE mw_core)
   add_test(NAME mw_tests COMMAND mw_tests)
+
+  # Browser-level tests for web/mw.js (needs Node.js).
+  find_program(NODE_EXECUTABLE node)
+  if(NODE_EXECUTABLE)
+    add_test(NAME mw_js_tests
+      COMMAND ${NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/mw_js_test.mjs)
+  endif()
 endif()
 
 # ---- Install / package (find_package(mywicked)) --------------------------------

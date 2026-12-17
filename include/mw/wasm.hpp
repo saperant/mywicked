@@ -90,6 +90,16 @@ Canvas2d canvas2d(std::string_view dom_id);
 using CanvasAttachHandler = std::function<void(const std::string& canvas_id)>;
 void on_canvas_attached(CanvasAttachHandler handler);
 
+// Async data loading: fetch JSON from `url` in the browser, call `handler`
+// with the parsed value, then invalidate the page so the new state renders.
+// Usage in a view or event handler:
+//   mw::wasm::fetch_json("/api/data", [this](emscripten::val data) {
+//       items_ = parse(data);
+//       invalidate();
+//   });
+using FetchHandler = std::function<void(emscripten::val)>;
+void fetch_json(std::string url, FetchHandler handler);
+
 #endif  // __EMSCRIPTEN__
 
 }  // namespace mw::wasm

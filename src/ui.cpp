@@ -213,6 +213,38 @@ bool Ui::select(std::string_view label, std::string& value, const std::vector<Se
     return changed;
 }
 
+bool Ui::radio_group(std::string_view label, std::string& value, const std::vector<SelectOption>& options,
+                     const RadioOptions& opts) {
+    auto [visible, id_part] = parse_label(label);
+    auto group_id = dom_id('g', claim(id_part, "radio group"));
+
+    bool changed = false;
+    if (auto v = dispatching() ? client_value(group_id) : nullptr) {
+        bool known = std::ranges::any_of(options, [&](const SelectOption& o) { return o.value == *v; });
+        if (known) {
+            changed = *v != value;
+            value = *v;
+        }
+    }
+
+    auto container = html::div(html::cls("mw-radio-group"), html::id(group_id));
+    if (!visible.empty()) {
+        container.append(html::span(html::cls("mw-field-label"), visible));
+    }
+    for (const auto& o : options) {
+        auto rid = group_id + "-" + o.value;
+        auto inp = html::input(html::id(rid), html::type("radio"), html::name(group_id), html::value(o.value));
+        if (o.value == value) inp.set(html::checked());
+        if (opts.post_on_change) {
+            inp.set(html::hx::post(event_url_ + rid));
+            inp.set(html::hx::trigger("change"));
+        }
+        container.append(html::label(html::cls("mw-check"), std::move(inp), o.label));
+    }
+    add(std::move(container));
+    return changed;
+}
+
 bool Ui::input_number(std::string_view label, long long& value, const NumberOptions& opts) {
     auto [visible, id_part] = parse_label(label);
     auto id = dom_id('w', claim(id_part, "number"));

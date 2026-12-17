@@ -136,6 +136,7 @@ function mount(mod, mounts, host, page, params) {
   notifyCanvases();
   const entry = Object.assign(apply, { page });
   mounts.set(rootId, entry);
+  if (persist) scheduleSave(mod, page, rootId);
 
   const fire = (elt) => {
     const question = elt.getAttribute('hx-confirm');

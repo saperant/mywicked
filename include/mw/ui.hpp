@@ -95,6 +95,12 @@ struct SelectOption {
     std::string label;
 };
 
+struct RadioOptions {
+    // Post as soon as the choice changes (the default); otherwise the value
+    // travels with the next event on the page.
+    bool post_on_change = true;
+};
+
 struct SelectOptions {
     // Post as soon as the choice changes (the default); otherwise the value
     // travels with the next event on the page.
@@ -202,6 +208,28 @@ public:
     // that is not among `options` is ignored.
     bool select(std::string_view label, std::string& value, const std::vector<SelectOption>& options,
                 const SelectOptions& opts = {});
+    // A radio group. Returns true when the browser sent a different value.
+    bool radio_group(std::string_view label, std::string& value, const std::vector<SelectOption>& options,
+                     const RadioOptions& opts = {});
+    // A table with a header row. `columns` are the header labels; `rows` calls
+    // `body` for each row with a cell-adder callback.
+    template <class F>
+    void table(std::vector<std::string> columns, F&& body) {
+        auto tbl = html::table(html::cls("mw-table"));
+        auto thead = html::thead();
+        auto hr = html::tr();
+        for (auto& c : columns) hr.append(html::th(std::move(c)));
+        thead.append(std::move(hr));
+        tbl.append(std::move(thead));
+        auto tb = html::tbody();
+        body([&](std::vector<html::Node> cells) {
+            auto tr = html::tr();
+            for (auto& c : cells) tr.append(std::move(c));
+            tb.append(std::move(tr));
+        });
+        tbl.append(std::move(tb));
+        add(std::move(tbl));
+    }
     // A whole-number input, clamped to [min, max]; unparsable input is ignored.
     // Returns true when the value changed.
     bool input_number(std::string_view label, long long& value, const NumberOptions& opts = {});

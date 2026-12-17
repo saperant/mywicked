@@ -57,6 +57,10 @@ PageRuntime::Update PageRuntime::run(const Event* ev, bool dispatch,
     up.cookies = std::move(page_->cookies_);
     page_->cookies_.clear();
     ++version_;
+    if (max_versions_ > 0) {
+        history_[version_] = page_->save();
+        while (history_.size() > max_versions_) history_.erase(history_.begin());
+    }
     return up;
 }
 
@@ -79,6 +83,35 @@ PageRuntime::Update PageRuntime::refresh() {
 PageRuntime::Update PageRuntime::resync() {
     auto up = run(nullptr, false, [&](const Ui& ui) { return regions_.full(ui, true); });
     settled_ = version_;
+    return up;
+}
+
+void PageRuntime::enable_history(std::size_t max_versions) {
+    max_versions_ = max_versions;
+    history_[version_] = page_->save();
+}
+
+bool PageRuntime::has_version(std::uint64_t v) const {
+    return history_.contains(v);
+}
+
+PageRuntime::Update PageRuntime::render_at(std::uint64_t v) {
+    auto it = history_.find(v);
+    if (it == history_.end()) return render();  // unknown version: render latest
+    // Snapshot current state so we can restore it after the read-only render.
+    auto current_state = page_->save();
+    page_->restore(it->second);
+    // Read-only render: save/restore version, settled and history so render_at
+    // does not advance the page or pollute the history.
+    auto saved_version = version_;
+    auto saved_settled = settled_;
+    auto saved_max = max_versions_;
+    max_versions_ = 0;
+    auto up = run(nullptr, false, [&](const Ui& ui) { return regions_.full(ui); });
+    version_ = saved_version;
+    settled_ = saved_settled;
+    max_versions_ = saved_max;
+    page_->restore(current_state);  // put the current state back
     return up;
 }
 
@@ -114,7 +147,12 @@ std::string_view default_css() {
 .mw-root canvas{display:block;max-width:100%;height:auto}
 .mw-field{display:flex;flex-direction:column;gap:.2rem}
 .mw-field>span{font-size:.85em;color:var(--mw-muted)}
+.mw-field-label{font-size:.85em;color:var(--mw-muted)}
 .mw-check{display:inline-flex;align-items:center;gap:.4rem}
+.mw-radio-group{display:flex;flex-direction:column;gap:.3rem}
+.mw-table{border-collapse:collapse;width:100%}
+.mw-table th,.mw-table td{padding:.3rem .6rem;border-bottom:1px solid var(--mw-line);text-align:left}
+.mw-table th{color:var(--mw-muted);font-weight:600}
 #mw-error{position:fixed;inset:auto 1rem 1rem 1rem;margin:0;padding:1rem;background:#b3261e;color:#fff;border-radius:8px;white-space:pre-wrap;cursor:pointer;z-index:1000}
 )css";
 }

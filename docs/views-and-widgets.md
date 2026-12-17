@@ -67,7 +67,9 @@ All widgets take a label; `##`/`###` control the id (see above).
 | Text input | `ui.input_text("Name", name, {.placeholder = "…", .submit_on_enter = true, .trigger = "input changed delay:300ms", .type = "text"})` | `true` when the value changed (or when submitted, with `submit_on_enter`) |
 | Number | `ui.input_number("N", n, {.min = 0, .max = 10, .step = 1, .post_on_change = false})` | `true` when changed; clamped, unparsable input ignored |
 | Select | `ui.select("Pick", v, {{"a", "A"}, {"b", "B"}}, {.post_on_change = true})` | `true` when changed; unknown values ignored |
+| Radio group | `ui.radio_group("Pick", v, {{"a", "A"}, {"b", "B"}}, {.post_on_change = true})` | `true` when changed; unknown values ignored |
 | Textarea | `ui.textarea("Notes", s, {.rows = 4, .trigger = "…"})` | `true` when changed |
+| Table | `ui.table({"Name", "Age"}, [&](auto add_row) { add_row({h::td("Alice"), h::td("30")}); })` | — |
 | Link | `ui.link("Home", "/home")` | — (navigation, not an event) |
 | Canvas | `ui.canvas("sim", 480, 320, {.context = "2d", .cls = "…", .fallback = "…"})` | the canvas' DOM id (draw on it in WASM — [wasm-host.md](wasm-host.md)) |
 

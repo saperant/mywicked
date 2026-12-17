@@ -210,6 +210,39 @@ void on_invalidate(val callback) { invalidate_callback() = std::move(callback); 
 
 std::string css() { return std::string(default_css()); }
 
+#ifdef __EMSCRIPTEN__
+
+std::unordered_map<int, FetchHandler>& fetch_handlers() {
+    static std::unordered_map<int, FetchHandler> h;
+    return h;
+}
+
+int next_fetch_id() {
+    static int id = 1;
+    return id++;
+}
+
+// Called from JS when fetch_json's promise resolves.
+void fetch_resolved(int id, val data) {
+    auto& handlers = fetch_handlers();
+    auto it = handlers.find(id);
+    if (it != handlers.end()) {
+        it->second(data);
+        handlers.erase(it);
+    }
+}
+
+void fetch_json(std::string url, FetchHandler handler) {
+    int id = next_fetch_id();
+    fetch_handlers()[id] = std::move(handler);
+    val::global("fetch")(url)
+        .call<val>("then", val::global("Function")("r", "return r.json()"))
+        .call<val>("then", val::global("Function")("d",
+            std::string("Module._mw_fetch_resolved(") + std::to_string(id) + ", d)"));
+}
+
+#endif  // __EMSCRIPTEN__
+
 }  // namespace
 
 EMSCRIPTEN_BINDINGS(mywicked) {
@@ -225,6 +258,9 @@ EMSCRIPTEN_BINDINGS(mywicked) {
     emscripten::function("restoreState", &restore_state);
     emscripten::function("saveSession", &save_session);
     emscripten::function("restoreSession", &restore_session);
+#ifdef __EMSCRIPTEN__
+    emscripten::function("_mw_fetch_resolved", &fetch_resolved);
+#endif
 }
 
 }  // namespace mw::wasm

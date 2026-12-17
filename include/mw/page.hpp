@@ -203,6 +203,15 @@ public:
     // render or event response. Pushed refreshes since then do not make it stale,
     // so a click that crosses a push in flight is still applied.
     bool current(std::uint64_t v) const { return v >= settled_ && v <= version_; }
+
+    // ---- Page version history (back-button support) ---------------------------
+    // When enabled, every update stores a snapshot (via Page::save()) keyed by
+    // version. render_at(v) restores and renders version v (read-only, for the
+    // browser back button). The history is capped at max_versions entries.
+    void enable_history(std::size_t max_versions = 20);
+    bool has_version(std::uint64_t v) const;
+    // Renders the page as of version v. The version is not changed.
+    Update render_at(std::uint64_t v);
     std::string title() const { return page_->title(); }
     const std::string& root_id() const { return opts_.root_id; }
 
@@ -222,6 +231,9 @@ private:
     RegionTracker regions_;
     std::uint64_t version_ = 0;
     std::uint64_t settled_ = 0;  // version_ after the last render, event or resync
+    // Version history for back-button support (empty when disabled).
+    std::map<std::uint64_t, std::string> history_;
+    std::size_t max_versions_ = 0;
 };
 
 // Widget styles shared by every host. Scoped under .mw-root and derived from

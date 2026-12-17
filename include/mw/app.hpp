@@ -56,15 +56,17 @@ class SessionStore {
 public:
     virtual ~SessionStore() = default;
     // Opaque serialized session data (format is up to the implementation).
-    virtual std::string load(const std::string& session_id) { return {}; }
-    virtual void save(const std::string& session_id, const std::string& data) {}
-    virtual void remove(const std::string& session_id) {}
+    virtual std::string load(const std::string& /*session_id*/) { return {}; }
+    virtual void save(const std::string& /*session_id*/, const std::string& /*data*/) {}
+    virtual void remove(const std::string& /*session_id*/) {}
 };
 
 class Application : public PageRegistry {
 public:
     struct Options {
         std::size_t max_pages_per_session = 20;
+        // Page version history depth for back-button support (?N.M URLs). 0 = disabled.
+        std::size_t page_history_versions = 20;
         std::chrono::minutes session_timeout{30};
         // Where pages load htmx from. To work offline, serve() a copy and point this at it.
         std::string htmx_src = "https://unpkg.com/htmx.org@2.0.4/dist/htmx.min.js";

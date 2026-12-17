@@ -11,22 +11,33 @@
 - CSRF token on event posts: per-session random token in `#mw-meta[data-csrf]`,
   sent as `_mw_csrf` with every POST, validated server-side (403 on mismatch).
 - Pluggable session storage: `mw::SessionStore` interface in `Application::options.session_store`.
-  Implement `load()` / `save()` / `remove()` to persist sessions externally (Redis, DB).
 - vcpkg / CMake package: `vcpkg.json` manifest, install rules, `mywickedConfig.cmake`.
-  Consume with `find_package(mywicked CONFIG REQUIRED)` and link `mywicked::core` /
-  `mywicked::server` / `mywicked::wasm`.
+- Server push fan-out: multiple SSE streams per page instance (one per tab) all
+  receive invalidate() broadcasts via a generation counter, instead of one
+  stream replacing the previous.
+- Back-button support: `PageRuntime::enable_history()` stores version snapshots
+  (via `Page::save()`); `?N.M` URLs render version M read-only. Configurable via
+  `Application::options.page_history_versions` (default 20, 0 = off).
+- New widgets: `ui.radio_group()` and `ui.table()`.
+- Async data loading: `mw::wasm::fetch_json(url, handler)` for WASM views.
+- Browser-level tests for `web/mw.js` (`tests/mw_js_test.mjs`, run via ctest when
+  node is available).
 
 ## Next
 
-- Server push: one stream per page instance; several (fan-out per tab) and fewer threads
-  (an event loop instead of a thread per stream).
+- (nothing blocking)
 
 ## Later
 
-- Server: page versions for the back button (Wicket-style `?N.M`), instead of always
-  rendering the latest state.
-- Server: the first click after switching tabs on the same page instance only resyncs that tab.
-- More widgets: radio group, tables/lists helpers (select, textarea, number input, links done).
-- Canvas: more Canvas2D methods and a C++ WebGL helper over `mw::wasm::canvas(id).context("webgl2")`.
-- Async data loading pattern for views (fetch → state → `invalidate()`), shared by both hosts.
-- Browser-level tests for `web/mw.js` (focus restore, triggers, out-of-band swaps, persistence).
+- `mw.js`: support `hx-get` / `hx-delete` (only `hx-post` today).
+- WASM persistence does not cover widget state (`StateStore`, e.g. a todo item's
+  "editing" flag). Decide: persist or reset on reload?
+- `Session::save()` default returns empty — session state (e.g. `TodoList`) must
+  be serialized in a `Session` subclass for `SessionStore` to be useful.
+- Canvas: more Canvas2D methods and a C++ WebGL helper over
+  `mw::wasm::canvas(id).context("webgl2")`.
+- Emscripten build in CI (currently manual with emsdk).
+- Server: the first click after switching tabs on the same page instance only
+  resyncs that tab.
+- More browser tests for mw.js: focus restore, trigger parsing edge cases,
+  out-of-band swaps with nested regions.
