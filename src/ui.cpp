@@ -64,7 +64,15 @@ std::uint64_t Ui::mix(std::uint64_t seed, std::string_view key) {
     return h;
 }
 
-std::string Ui::dom_id(char prefix, std::uint64_t h) { return std::format("{}{:016x}", prefix, h); }
+std::string Ui::dom_id(char prefix, std::uint64_t h) {
+    // Manual hex: ~10x faster than std::format("{:016x}") on the hot path.
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string out;
+    out.reserve(17);
+    out += prefix;
+    for (int shift = 60; shift >= 0; shift -= 4) out += kHex[(h >> shift) & 0xF];
+    return out;
+}
 
 std::uint64_t Ui::claim(std::string_view id_part, std::string_view what) {
     auto h = mix(seeds_.back(), id_part);
@@ -360,7 +368,10 @@ void collect(const html::Node& region, int parent, std::vector<RegionSnapshot>& 
     };
     std::string own;
     html::render(region, own, opts);
-    out[self].hash = std::hash<std::string>{}(own);
+    // FNV-1a inline: faster than std::hash<std::string> for our use (short strings).
+    std::size_t hash = 14695981039346656037ull;
+    for (unsigned char c : own) { hash ^= c; hash *= 1099511628211ull; }
+    out[self].hash = hash;
 
     for (const auto* n : nested) collect(*n, self, out);
 }

@@ -28,26 +28,52 @@ Node& Node::append(Node child) {
     return children_.back();
 }
 
+namespace {
+// Lookup tables: escape replacement per byte, or nullptr for "copy as-is".
+// Built once; O(1) per character instead of a switch chain.
+struct EscapeTable {
+    std::string_view repl[256];
+    bool needs_escape = false;
+    EscapeTable(bool attr) {
+        for (int i = 0; i < 256; ++i) repl[i] = {};
+        repl[static_cast<unsigned char>('&')] = "&amp;";
+        repl[static_cast<unsigned char>('<')] = "&lt;";
+        repl[static_cast<unsigned char>('>')] = "&gt;";
+        if (attr) repl[static_cast<unsigned char>('"')] = "&quot;";
+        for (int i = 0; i < 256; ++i) if (!repl[i].empty()) needs_escape = true;
+    }
+    // Returns true if s contains any char that needs escaping.
+    bool has_special(std::string_view s) const {
+        for (unsigned char c : s) if (!repl[c].empty()) return true;
+        return false;
+    }
+};
+const EscapeTable kTextEsc(false);
+const EscapeTable kAttrEsc(true);
+}  // namespace
+
 void escape_text(std::string_view s, std::string& out) {
-    for (char c : s) {
-        switch (c) {
-            case '&': out += "&amp;"; break;
-            case '<': out += "&lt;"; break;
-            case '>': out += "&gt;"; break;
-            default: out += c;
-        }
+    // Fast path: no special chars — bulk copy.
+    if (!kTextEsc.has_special(s)) {
+        out += s;
+        return;
+    }
+    for (unsigned char c : s) {
+        auto r = kTextEsc.repl[c];
+        if (r.empty()) out += static_cast<char>(c);
+        else out += r;
     }
 }
 
 void escape_attr(std::string_view s, std::string& out) {
-    for (char c : s) {
-        switch (c) {
-            case '&': out += "&amp;"; break;
-            case '<': out += "&lt;"; break;
-            case '>': out += "&gt;"; break;
-            case '"': out += "&quot;"; break;
-            default: out += c;
-        }
+    if (!kAttrEsc.has_special(s)) {
+        out += s;
+        return;
+    }
+    for (unsigned char c : s) {
+        auto r = kAttrEsc.repl[c];
+        if (r.empty()) out += static_cast<char>(c);
+        else out += r;
     }
 }
 
@@ -121,8 +147,18 @@ void render_node(const Node& n, std::string& out, const RenderOptions& opts, boo
 
 void render(const Node& node, std::string& out, const RenderOptions& opts) { render_node(node, out, opts, true); }
 
+namespace {
+std::size_t estimate_size(const Node& n) {
+    std::size_t sz = n.data().size() * 2 + 4;  // <tag></tag>
+    for (const auto& a : n.attrs()) sz += a.name.size() + a.value.size() + 4;
+    for (const auto& c : n.children()) sz += estimate_size(c);
+    return sz;
+}
+}  // namespace
+
 std::string to_string(const Node& node) {
     std::string out;
+    out.reserve(estimate_size(node));
     render(node, out);
     return out;
 }
