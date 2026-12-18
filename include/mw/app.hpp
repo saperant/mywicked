@@ -68,10 +68,18 @@ public:
         // Page version history depth for back-button support (?N.M URLs). 0 = disabled.
         std::size_t page_history_versions = 20;
         std::chrono::minutes session_timeout{30};
-        // Where pages load htmx from. To work offline, serve() a copy and point this at it.
-        std::string htmx_src = "https://unpkg.com/htmx.org@2.0.4/dist/htmx.min.js";
+        // Where pages load htmx from. Default: served by the app itself at
+        // /_mw/htmx.min.js from `htmx_bundle` (offline-friendly). Set to a CDN URL
+        // or serve() your own copy to override.
+        std::string htmx_src = "/_mw/htmx.min.js";
+        // The htmx JavaScript served at /_mw/htmx.min.js when htmx_src points there.
+        // Empty = 404 (you must serve() it yourself or point htmx_src at a CDN).
+        std::string htmx_bundle;
         // Server threads. Every open page holds one for its event stream.
         std::size_t threads = 64;
+        // Max concurrent long-poll event streams across all sessions. Excess polls
+        // get an immediate 204 (the client retries). 0 = unlimited.
+        std::size_t max_event_polls = 0;
         // Take the client address from X-Forwarded-For (behind a reverse proxy).
         bool trust_forwarded_for = false;
         // Extra markup for every page's <head> (meta tags, icons, fonts).

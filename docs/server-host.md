@@ -88,6 +88,9 @@ objects (e.g. `TodoList`), then use that subclass when constructing the session.
 
 ## Known limitations
 
-- Each long-poll holds a server thread for up to ~5 s. With many concurrent tabs the
-  thread pool (`options.threads`, default 64) can be exhausted; raise it or reduce
-  the poll timeout.
+- Each long-poll holds a server thread for up to ~5 s. Set `options.max_event_polls`
+  to cap concurrent polls globally (excess clients get 204 and retry immediately),
+  and raise `options.threads` (default 64) if you expect many concurrent tabs.
+- htmx is served by the app itself at `/_mw/htmx.min.js` from `options.htmx_bundle`.
+  Populate `options.htmx_bundle` with the contents of htmx.min.js (v2.x) to work fully
+  offline, or set `options.htmx_src` to a CDN URL / your own `serve()`d file.

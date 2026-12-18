@@ -162,5 +162,6 @@ bouncing-balls simulation entirely on the device — capture of the actual WASM 
 
 ## Known limitations
 
-- State lives in WASM memory and is lost on reload (no persistence hook yet).
+- Widget state (`ui.state<T>()`) resets on reload by design — it is transient UI
+  state. Page and session state persist to localStorage (see above).
 - The module is built with `-sENVIRONMENT=web`; the core tests run under node via ctest.

@@ -106,3 +106,10 @@ ui.add(h::div(h::cls("raw"), "layer 0 markup"));       // see html-layer.md
   the loop.
 - Side effects belong in the dispatch pass (inside `if (ui.button(...))`), which is
   where events fire.
+- `ui.state<T>("key")` is scoped per region: the same key in two regions is two
+  independent values. Use page/session state for cross-region sharing.
+- Regions render top-to-bottom. A widget in region B sees the *previous* render's
+  value for state changed in region A during the same dispatch pass.
+- Widget labels are IDs: identical labels in the same scope collide. Use
+  `Label##key` (shows "Label", hashes whole label) or `Label###key` (hashes only "key").
+- `ui.value("name")` collects only inputs inside the same root element.

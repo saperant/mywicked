@@ -230,6 +230,14 @@ Any element can fire like a button: `if (ui.action("row-7", tr)) ...` gives it a
 - Short-circuiting skips widgets: write `ui.button("Add") || submitted`, not `submitted || ui.button("Add")`.
 - Don't erase from a container while iterating it in the view; record and erase after the loop.
 - Side effects belong in the dispatch pass (inside `if (ui.button(...))`), which is where events fire.
+- `ui.state<T>("key")` keys are per-region: the same key in two different regions
+  holds two independent values.
+- Regions re-render top-to-bottom; a widget in region B sees the previous render's
+  value for state changed in region A during the same dispatch pass. Use page/session
+  state for cross-region communication.
+- Widget labels double as IDs: two widgets with the same label in the same scope
+  collide. Use `##key` / `###key` suffixes to disambiguate.
+- `ui.value("name")` only collects inputs inside the same root element.
 
 ## Build
 
@@ -252,12 +260,14 @@ python3 -m http.server -d build-wasm/web 8000   # http://127.0.0.1:8000
 
 ## Known limitations
 
-- Each long-poll holds a server thread for up to ~5 s; with many concurrent tabs the
-  pool (`options.threads`, default 64) can be exhausted.
+- Each long-poll holds a server thread for up to ~5 s. Set `options.max_event_polls`
+  to cap concurrent polls (excess gets 204, client retries), and raise `options.threads`
+  if you have many tabs.
 - Back-button versions require the page to implement `save()` / `restore()`; pages that
-  don't will always render the latest state.
-- htmx is loaded from unpkg on the server by default (`Application::options.htmx_src`);
-  `Application::serve(path, body, type)` serves a copy of it (or any fixed file) instead.
+  don't will always render the latest state (a warning is logged on first `?N.M` access).
+- htmx is served by the app at `/_mw/htmx.min.js` from `options.htmx_bundle` (offline-ready).
+  Set `options.htmx_bundle` to the contents of htmx.min.js, or point `options.htmx_src`
+  at a CDN / your own `serve()`d copy.
 
 ## License
 

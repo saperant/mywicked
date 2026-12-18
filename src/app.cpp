@@ -228,6 +228,8 @@ struct Application::Impl {
     std::vector<Route> routes;
 
     std::mutex server_mtx;
+    std::mutex poll_count_mtx;
+    std::size_t poll_count = 0;
     httplib::Server* server = nullptr;
     bool stopping = false;
 
@@ -577,7 +579,35 @@ void Application::listen(const std::string& host, int port) {
             res.set_content(a.body, a.type);
         });
     }
+    server.Get(R"(/_mw/htmx.min.js)", [this](const httplib::Request&, httplib::Response& res) {
+        if (options.htmx_bundle.empty()) {
+            res.status = 404;
+            res.set_content("htmx bundle not set; configure options.htmx_bundle or options.htmx_src", "text/plain");
+            return;
+        }
+        res.set_header("Cache-Control", "public, max-age=31536000, immutable");
+        res.set_content(options.htmx_bundle, "application/javascript; charset=utf-8");
+    });
     server.Get(R"(/_mw/(\d+)/events)", [this](const httplib::Request& req, httplib::Response& res) {
+        // Cap concurrent long-polls to protect the thread pool.
+        if (options.max_event_polls > 0) {
+            std::lock_guard lock(impl_->poll_count_mtx);
+            if (impl_->poll_count >= options.max_event_polls) {
+                res.status = 204;  // client retries immediately
+                return;
+            }
+            ++impl_->poll_count;
+            res.set_header("X-mw-poll", "1");  // marker so we can decrement on completion
+        }
+        struct PollGuard {
+            Application::Impl* impl;
+            ~PollGuard() {
+                if (impl) {
+                    std::lock_guard lock(impl->poll_count_mtx);
+                    if (impl->poll_count > 0) --impl->poll_count;
+                }
+            }
+        } guard{options.max_event_polls > 0 ? impl_.get() : nullptr};
         impl_->handle_events(req, res);
     });
     server.Post(R"(/_mw/(\d+)/([\w-]+))", [this](const httplib::Request& req, httplib::Response& res) {
