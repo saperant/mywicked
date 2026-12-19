@@ -47,8 +47,8 @@ if(EMSCRIPTEN)
   target_link_options(demo_wasm PRIVATE
     -sMODULARIZE=1 -sEXPORT_ES6=1 -sEXPORT_NAME=createDemo
     -sENVIRONMENT=web -sALLOW_MEMORY_GROWTH=1
-    # Size optimizations: strip dead code, minify JS, optimize WASM
-    -sSTRIP=1 -sASSERTIONS=0 -sSAFE_HEAP=0
+    # Size optimizations: strip dead code, minify, optimize WASM
+    -sASSERTIONS=0 -sSAFE_HEAP=0
     --closure 0
     -sEXPORTED_FUNCTIONS=['_main']
     -flto)
