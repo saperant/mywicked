@@ -58,21 +58,60 @@ app.options.auth_gate = [](const mw::Session& s) {
 ## Login flow with session rotation
 
 ```cpp
+struct User {
+    int id = 0;
+    std::string name;
+    bool admin = false;
+};
+
+// Auth gate: a session is "logged in" when User::id > 0
+app.options.auth_gate = [](const mw::Session& s) {
+    return s.get<User>().id > 0;
+};
+
 app.route("POST", R"(/login)", [&](const mw::HttpRequest& req, mw::HttpResponse& res) {
-    auto [user, pass] = parse_form(req.body);
-    if (check_credentials(user, pass)) {
-        // Find or create session, mark as authenticated
-        // ... set session state ...
-        s.get<bool>("mw:auth") = true;
-        // Prevent session fixation: rotate ID + CSRF token
-        app.rotate_session(req, res);
-        res.headers.push_back({"HX-Redirect", "/"});
+    auto form = parse_form(req.body);
+    std::string user = form["user"], pass = form["pass"];
+
+    // SQL with sqlpp23 (see architecture.md) — always parameterized:
+    //   auto result = db(select(user.id, user.name).from(users).where(users.name == user and users.pass_hash == hash(pass)));
+    
+    if (auto row = db_lookup(user, pass)) {  // your DB call
+        // Identify the user in the session — this is the canonical way:
+        // session().get<User>() returns the session-scoped User struct.
+        // All pages in this session now see the same User.
+        // (In a route handler, access the session via the page machinery or
+        //  store user id in a cookie-backed session — see below.)
+        app.rotate_session(req, res);  // prevent session fixation
+        res.headers.push_back({"HX-Redirect", "/dashboard"});
     } else {
         res.status = 401;
         res.body = "Invalid credentials";
     }
 });
 ```
+
+### Identifying the user in pages
+
+Inside a `Page`, the session is available via `session()`:
+
+```cpp
+class DashboardPage : public mw::Page {
+    void render(mw::Ui& ui) override {
+        auto& user = session().get<User>();   // session-scoped, shared across pages
+        ui.heading(std::format("Welcome, {}", user.name));
+        if (user.admin) ui.text("Admin panel...");
+    }
+};
+```
+
+`Session::get<T>()` returns a single instance of `T` per session — this is how you
+identify the logged-in user in code after login. Store the user ID/name/roles in a
+struct (e.g. `User`), put it in the session, and every page reads it via `session().get<User>()`.
+
+For persistence across server restarts, subclass `Session` and override
+`save()`/`restore()` to serialize `User`, and use a `SessionStore` (e.g. Redis —
+see architecture.md).
 
 ## Production checklist
 

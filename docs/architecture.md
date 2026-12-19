@@ -44,7 +44,8 @@ It sits between the reverse proxy and your domain logic:
 | Web framework | Django, Rails, Express, Wt | mywicked is in this category, but lighter: no ORM, no template engine, no middleware stack. HTML is C++ code. |
 | Frontend framework | React, Vue, Svelte | Alternative approach: mywicked sends HTML fragments (via htmx), not a JS bundle. WASM host is the opt-in for canvas-heavy UIs. |
 | HTTP server library | cpp-httplib (default), Drogon, Boost.Beast, uWebSockets, mongoose | mywicked uses cpp-httplib by default. The `mw_core` layers are host-neutral — only `app.cpp` changes if you swap. |
-| Database | PostgreSQL, SQLite, Redis | mywicked has no ORM. Use your C++ DB library directly in page handlers. |
+| Database | PostgreSQL, SQLite, Redis | mywicked has no ORM. Recommended C++ SQL library: **[sqlpp23](https://github.com/matthiasn/sqlpp23)** — type-safe, compile-time-checked SQL with parameterized queries (prevents SQL injection by construction). Header-only, works with PostgreSQL, SQLite, MySQL. |
+| Redis client | **[redis-plus-plus](https://github.com/sewenew/redis-plus-plus)** (C++ wrapper over hiredis) | Use for `SessionStore` (shared sessions across instances), pub/sub for server push, caching. hiredis is the underlying C client. Example `SessionStore` impl in [server-host.md](server-host.md). |
 | Auth provider | Keycloak, Auth0, Pocket ID, oauth2-proxy | Recommended: let the reverse proxy handle auth. mywicked's `auth_gate` is a lightweight in-app check. |
 
 ## Deployment patterns
@@ -85,7 +86,8 @@ Both share the same view code (mw_core).
 
 ## What mywicked does NOT do (by design)
 
-- **No ORM / database layer** — use your own C++ DB library
+- **No ORM / database layer** — use **[sqlpp23](https://github.com/matthiasn/sqlpp23)** (type-safe SQL, injection-safe by construction) or your own DB library
+- **No Redis client** — use **[redis-plus-plus](https://github.com/sewenew/redis-plus-plus)** (hiredis-based); wire it into `SessionStore` for shared sessions
 - **No template engine** — HTML is C++ code (`h::div(...)`)
 - **No JS bundler / npm** — client JS is htmx + a small mw.js
 - **No built-in auth** — use a proxy-level OIDC or `options.auth_gate`

@@ -75,16 +75,35 @@ htmx is loaded from unpkg by default. To work offline, `serve()` a local copy an
   `save()` after every request that touched the session.
 
 ```cpp
+// With redis-plus-plus (https://github.com/sewenew/redis-plus-plus):
+#include <redis-plus-plus/redis++.h>
+
 class RedisSessionStore : public mw::SessionStore {
-    std::string load(const std::string& id) override { /* redis GET mw:sess:<id> */ }
-    void save(const std::string& id, const std::string& data) override { /* redis SET */ }
-    void remove(const std::string& id) override { /* redis DEL */ }
+public:
+    explicit RedisSessionStore(std::string url) : redis_(url) {}
+
+    std::string load(const std::string& id) override {
+        auto val = redis_.get("mw:sess:" + id);
+        return val.value_or("");
+    }
+    void save(const std::string& id, const std::string& data) override {
+        redis_.set("mw:sess:" + id, data);
+    }
+    void remove(const std::string& id) override {
+        redis_.del("mw:sess:" + id);
+    }
+private:
+    sw::redis::Redis redis_;
 };
+
+// Usage:
+//   RedisSessionStore store("redis://127.0.0.1:6379");
+//   app.options.session_store = &store;
 ```
 
 Note: `Session::save()` returns empty by default. To make `SessionStore` useful,
 subclass `Session` and override `save()` / `restore()` to serialize your session
-objects (e.g. `TodoList`), then use that subclass when constructing the session.
+objects (e.g. `TodoList`, `User`), then use that subclass when constructing the session.
 
 ## Known limitations
 
