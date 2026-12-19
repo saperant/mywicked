@@ -260,14 +260,17 @@ python3 -m http.server -d build-wasm/web 8000   # http://127.0.0.1:8000
 
 ## Known limitations
 
-- Each long-poll holds a server thread for up to ~5 s. Set `options.max_event_polls`
-  to cap concurrent polls (excess gets 204, client retries), and raise `options.threads`
-  if you have many tabs.
+- Each long-poll holds a server thread for up to `options.event_poll_timeout` (default 5 s).
+  Set `options.max_event_polls` to cap concurrent polls (excess gets 204, client retries),
+  and raise `options.threads` if you have many tabs. Locking is **per-page**: requests to
+  different page instances in the same session run concurrently.
+- For >1000 concurrent connections, swap cpp-httplib for an async server (Drogon,
+  Boost.Beast/Asio, uWebSockets, or mongoose for embedded) — see
+  [server host docs](docs/server-host.md#scaling-beyond-the-built-in-server).
 - Back-button versions require the page to implement `save()` / `restore()`; pages that
   don't will always render the latest state (a warning is logged on first `?N.M` access).
 - htmx is served by the app at `/_mw/htmx.min.js` from `options.htmx_bundle` (offline-ready).
-  Set `options.htmx_bundle` to the contents of htmx.min.js, or point `options.htmx_src`
-  at a CDN / your own `serve()`d copy.
+  Set `options.htmx_bundle` to htmx.min.js contents; empty = 404 with instructions.
 
 ## License
 

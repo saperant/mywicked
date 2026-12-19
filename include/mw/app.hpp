@@ -80,6 +80,8 @@ public:
         // Max concurrent long-poll event streams across all sessions. Excess polls
         // get an immediate 204 (the client retries). 0 = unlimited.
         std::size_t max_event_polls = 0;
+        // How long a long-poll waits for an invalidate before returning 204.
+        std::chrono::seconds event_poll_timeout{5};
         // Take the client address from X-Forwarded-For (behind a reverse proxy).
         bool trust_forwarded_for = false;
         // Extra markup for every page's <head> (meta tags, icons, fonts).

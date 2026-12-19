@@ -88,9 +88,27 @@ objects (e.g. `TodoList`), then use that subclass when constructing the session.
 
 ## Known limitations
 
-- Each long-poll holds a server thread for up to ~5 s. Set `options.max_event_polls`
-  to cap concurrent polls globally (excess clients get 204 and retry immediately),
-  and raise `options.threads` (default 64) if you expect many concurrent tabs.
+- Each long-poll holds a server thread for up to `options.event_poll_timeout` (default 5 s).
+  Set `options.max_event_polls` to cap concurrent polls globally (excess clients get 204
+  and retry immediately), and raise `options.threads` (default 64) if you expect many tabs.
+- Locking is per-page: requests to different page instances in the same session do not
+  block each other. Session-level operations (page creation, session data) use a
+  session-wide mutex.
 - htmx is served by the app itself at `/_mw/htmx.min.js` from `options.htmx_bundle`.
   Populate `options.htmx_bundle` with the contents of htmx.min.js (v2.x) to work fully
   offline, or set `options.htmx_src` to a CDN URL / your own `serve()`d file.
+
+## Scaling beyond the built-in server
+
+The built-in server (cpp-httplib) uses a thread-per-request model. For >1000 concurrent
+connections, replace it with an async event-loop server:
+
+| Library | Model | Notes |
+|---|---|---|
+| [Drogon](https://github.com/drogonframework/drogon) | async (epoll) | Drop-in C++ framework; move `Application` handlers to Drogon handlers |
+| [Boost.Beast + Asio](https://www.boost.org/doc/libs/release/libs/beast/) | async (asio) | Header-only option; more wiring but no extra deps |
+| [uWebSockets](https://github.com/uNetworking/uWebSockets) | async (libuv) | Fastest raw HTTP; C-style API |
+| [mongoose](https://github.com/cesanta/mongoose) | single-thread event loop | Best for embedded (single file, ~200 KB) |
+
+The mywicked layers (html/ui/page) are host-neutral — only `app.cpp` (the HTTP host)
+needs to be ported. The `PageRuntime` event cycle and `Session` locking are unchanged.

@@ -114,6 +114,7 @@ struct Push {
 };
 
 struct PageSlot {
+    std::mutex mtx;  // serializes access to this page instance (finer-grained than session mtx)
     std::unique_ptr<PageRuntime> runtime;
     std::string mount;
     std::uint64_t last_used = 0;
@@ -340,7 +341,6 @@ struct Application::Impl {
     void handle_get(const std::string& path, const Factory& factory, const httplib::Request& req,
                     httplib::Response& res) {
         auto entry = open_session(req, res);
-        std::lock_guard lock(entry->mtx);
 
         // Wicket-style URLs: a bare numeric key (`/todo?3`) names the page instance.
         // `?3.7` names page instance 3 at version 7 (back button).
@@ -364,33 +364,41 @@ struct Application::Impl {
             }
         }
 
-        PageRuntime* runtime = nullptr;
-        int runtime_id = 0;
-        if (page_id) {
-            auto it = entry->pages.find(*page_id);
-            if (it != entry->pages.end() && it->second.mount == path) {
-                it->second.last_used = ++entry->tick;
-                runtime = it->second.runtime.get();
-                runtime_id = *page_id;
+        PageSlot* slot = nullptr;
+        {
+            // Session lock only for page map access — not held during render.
+            std::lock_guard slock(entry->mtx);
+            if (page_id) {
+                auto it = entry->pages.find(*page_id);
+                if (it != entry->pages.end() && it->second.mount == path) slot = &it->second;
             }
+            if (!slot) {
+                int id = entry->next_page_id++;
+                auto url = std::format("{}?{}", path, id);
+                for (const auto& [k, v] : params) url += std::format("&{}={}", url_encode(k), url_encode(v));
+                PageRuntime::Options opts{
+                    .event_url = event_url(id), .params = std::move(params), .request = request_info(req)};
+                auto runtime = std::make_unique<PageRuntime>(factory(), entry->session, std::move(opts));
+                if (app.options.page_history_versions > 0) runtime->enable_history(app.options.page_history_versions);
+                auto push = std::make_shared<Push>();
+                runtime->on_invalidate([push] { push->poke(); });
+                auto [it, inserted] = entry->pages.try_emplace(id);
+                it->second.runtime = std::move(runtime);
+                it->second.mount = path;
+                it->second.last_used = ++entry->tick;
+                it->second.push = std::move(push);
+                slot = &it->second;
+                evict_pages(*entry);
+                res.set_redirect(url);
+                return;
+            }
+            slot->last_used = ++entry->tick;
         }
 
-        if (!runtime) {
-            int id = entry->next_page_id++;
-            auto url = std::format("{}?{}", path, id);
-            for (const auto& [k, v] : params) url += std::format("&{}={}", url_encode(k), url_encode(v));
-            PageRuntime::Options opts{
-                .event_url = event_url(id), .params = std::move(params), .request = request_info(req)};
-            PageSlot slot{std::make_unique<PageRuntime>(factory(), entry->session, std::move(opts)), path,
-                          ++entry->tick};
-            if (app.options.page_history_versions > 0) slot.runtime->enable_history(app.options.page_history_versions);
-            slot.runtime->on_invalidate([push = slot.push] { push->poke(); });
-            entry->pages[id] = std::move(slot);
-            evict_pages(*entry);
-            res.set_redirect(url);
-            return;
-        }
-
+        // Page-level lock for the actual render — other pages in the same session proceed.
+        std::lock_guard plock(slot->mtx);
+        PageRuntime* runtime = slot->runtime.get();
+        int runtime_id = page_id.value_or(0);
         runtime->set_request(request_info(req));
         // Back-button: ?N.M renders version M of page N (read-only snapshot).
         PageRuntime::Update up = page_version && runtime->has_version(*page_version)
@@ -415,22 +423,29 @@ struct Application::Impl {
             res.set_header("HX-Refresh", "true");
             return;
         }
-        std::lock_guard lock(entry->mtx);
-        auto it = entry->pages.find(*page_id);
-        if (it == entry->pages.end()) {
-            // Expired page: reloading its URL creates a fresh instance.
-            res.set_header("HX-Refresh", "true");
-            return;
+        PageSlot* slot = nullptr;
+        {
+            std::lock_guard slock(entry->mtx);
+            auto it = entry->pages.find(*page_id);
+            if (it == entry->pages.end()) {
+                // Expired page: reloading its URL creates a fresh instance.
+                res.set_header("HX-Refresh", "true");
+                return;
+            }
+            // CSRF: the token from the page's meta must match the session's.
+            auto csrf_it = req.params.find("_mw_csrf");
+            if (csrf_it == req.params.end() || csrf_it->second != entry->csrf_token) {
+                res.status = 403;
+                res.set_content("CSRF token mismatch", "text/plain; charset=utf-8");
+                return;
+            }
+            it->second.last_used = ++entry->tick;
+            slot = &it->second;
         }
-        // CSRF: the token from the page's meta must match the session's.
-        auto csrf_it = req.params.find("_mw_csrf");
-        if (csrf_it == req.params.end() || csrf_it->second != entry->csrf_token) {
-            res.status = 403;
-            res.set_content("CSRF token mismatch", "text/plain; charset=utf-8");
-            return;
-        }
-        it->second.last_used = ++entry->tick;
-        PageRuntime& runtime = *it->second.runtime;
+
+        // Page-level lock for event handling + render.
+        std::lock_guard plock(slot->mtx);
+        PageRuntime& runtime = *slot->runtime;
 
         Event ev;
         ev.target = req.matches[2].str();
@@ -467,12 +482,16 @@ struct Application::Impl {
     void handle_events(const httplib::Request& req, httplib::Response& res) {
         auto page_id = parse_int(req.matches[1].str());
         auto entry = find_session(req);
+        PageSlot* slot = nullptr;
         std::shared_ptr<Push> push;
         if (entry && page_id) {
-            std::lock_guard lock(entry->mtx);
-            if (auto it = entry->pages.find(*page_id); it != entry->pages.end()) push = it->second.push;
+            std::lock_guard slock(entry->mtx);
+            if (auto it = entry->pages.find(*page_id); it != entry->pages.end()) {
+                slot = &it->second;
+                push = it->second.push;
+            }
         }
-        if (!push) {  // the page expired
+        if (!slot) {  // the page expired
             res.status = 410;  // Gone: client stops polling
             return;
         }
@@ -483,25 +502,25 @@ struct Application::Impl {
         std::uint64_t gen;
         {
             std::unique_lock lock(push->mtx);
-            push->cv.wait_for(lock, std::chrono::seconds(5), [&] { return push->generation > since; });
+            push->cv.wait_for(lock, app.options.event_poll_timeout, [&] { return push->generation > since; });
             gen = push->generation;
         }
         if (gen <= since) {  // timeout: nothing new
             res.status = 204;
             return;
         }
-        std::lock_guard lock(entry->mtx);
-        auto it = entry->pages.find(*page_id);
-        if (it == entry->pages.end()) {
+        // Page-level lock for the refresh — other pages in the same session are not blocked.
+        std::lock_guard plock(slot->mtx);
+        if (!slot->runtime) {  // page was evicted while we waited
             res.status = 410;
             return;
         }
-        auto html_out = guarded_refresh(*it->second.runtime);
+        auto html_out = guarded_refresh(*slot->runtime);
         if (html_out.empty()) {  // another poller already rendered this generation
             res.status = 204;
             return;
         }
-        auto meta = meta_node(it->second.runtime->title(), it->second.runtime->version(), *page_id, entry->csrf_token);
+        auto meta = meta_node(slot->runtime->title(), slot->runtime->version(), *page_id, entry->csrf_token);
         meta.set(html::hx::swap_oob());
         res.set_header("Cache-Control", "no-store");
         res.set_content(html_out + html::to_string(meta), "text/html; charset=utf-8");
