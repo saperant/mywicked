@@ -113,6 +113,78 @@ For persistence across server restarts, subclass `Session` and override
 `save()`/`restore()` to serialize `User`, and use a `SessionStore` (e.g. Redis —
 see architecture.md).
 
+## Deployment with Caddy (reverse proxy)
+
+Caddy terminates TLS and can handle authentication two ways. Pick one:
+
+### Option A: Caddy handles auth (OIDC) — recommended for production
+
+The proxy does the OIDC login flow (Keycloak, Auth0, …) and forwards identity
+headers. mywicked never sees passwords.
+
+```
+Browser → Caddy (TLS + caddy-security OIDC) → mywicked :8080
+              adds X-Forwarded-User / X-Forwarded-Email headers
+```
+
+**Caddyfile:**
+```caddy
+app.example.com {
+    reverse_proxy localhost:8080
+
+    security {
+        oauth identity provider keycloak \
+            https://keycloak.example.com/realms/myrealm \
+            my-client-id my-client-secret
+        allow roles admin user
+    }
+}
+```
+
+**mywicked code** — read the identity from headers:
+```cpp
+class DashboardPage : public mw::Page {
+    void render(mw::Ui& ui) override {
+        auto user = request().header("X-Forwarded-User");
+        ui.heading(std::format("Welcome, {}", user.value_or("unknown")));
+    }
+};
+
+app.options.trust_forwarded_for = true;  // trust X-Forwarded-* from the proxy
+// No auth_gate needed — Caddy already rejected unauthenticated requests.
+```
+
+### Option B: mywicked handles login, Caddy only does TLS
+
+Use for embedded devices or simple apps where you manage users yourself.
+
+```
+Browser → Caddy (TLS only) → mywicked :8080 (own login form, session, rotate_session)
+```
+
+**Caddyfile:**
+```caddy
+app.example.com {
+    reverse_proxy localhost:8080
+    # no auth block — mywicked handles login via /login route
+}
+
+# Embedded / local network without public TLS:
+#   http://toaster.local:8080  (plain HTTP on trusted LAN)
+```
+
+**mywicked code** — see the login flow above with `auth_gate` + `rotate_session()`.
+
+### Comparison
+
+| | Option A: Caddy OIDC | Option B: mywicked login |
+|---|---|---|
+| Difficulty | Medium (OIDC config) | Easy |
+| SSO (Google, Microsoft, …) | Yes | No (own implementation) |
+| Password management | Identity provider handles it | App handles (hash + salt) |
+| C++ session needed | No | Yes (`Session` + `SessionStore`) |
+| Best for | Production, multi-service | Embedded, simple apps |
+
 ## Production checklist
 
 - [ ] **HTTPS everywhere** — terminate TLS at Caddy/nginx, never expose plain HTTP

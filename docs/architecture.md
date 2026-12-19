@@ -62,6 +62,8 @@ It sits between the reverse proxy and your domain logic:
 - Small binary: ~337 KiB (MinSizeRel)
 - Few threads: `options.threads = 4`
 - Short poll timeout: `options.event_poll_timeout = 1s`
+- Plain HTTP on a trusted LAN, or Caddy with self-signed cert for TLS — see
+  [security guide](security.md#deployment-with-caddy-reverse-proxy) Option B
 
 ### Cloud / high-traffic server
 
@@ -73,6 +75,7 @@ Internet → Caddy (TLS, rate limit, optional OIDC)
 ```
 
 - Scale: run N app instances behind a load balancer; use Redis `SessionStore` for shared sessions
+- Caddy config examples (OIDC vs self-login): [security guide](security.md#deployment-with-caddy-reverse-proxy)
 - For >1000 concurrent connections per instance, swap cpp-httplib for Drogon/Boost.Beast (see [server-host.md](server-host.md#scaling-beyond-the-built-in-server))
 - `options.max_event_polls` caps long-poll resource usage
 
