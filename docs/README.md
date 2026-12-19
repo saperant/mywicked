@@ -10,6 +10,9 @@ immediate-mode widgets and htmx-style HTML fragments. The same views run either
 - [HTML layer](html-layer.md) — building raw markup with `mw::html` when a widget is not enough
 - [Server host](server-host.md) — `mw::Application`: pages, routes, static files, sessions, push
 - [WebAssembly host](wasm-host.md) — `web/mw.js`, mounting, and canvas 2D/3D drawing on the device
+- [Application kit](app-kit.md) — `BasePage`, nav, forms, modals, tabs, tables, toasts
+- [Architecture & ecosystem](architecture.md) — where mywicked fits, deployment patterns, surrounding components
+- [Security guide](security.md) — threat model, built-in protections, production checklist
 
 The [README](../README.md) is the project overview: architecture layers, the event
 cycle, build instructions and known limitations.

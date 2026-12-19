@@ -261,6 +261,7 @@ struct Application::Impl {
         for (const auto& [k, v] : req.headers) in.headers.emplace_back(k, v);
         HttpResponse out;
         r.handler(in, out);
+        set_security_headers(res);
         res.status = out.status;
         for (const auto& [k, v] : out.headers) res.headers.emplace(k, v);
         add_cookies(res, out.cookies);
@@ -306,7 +307,7 @@ struct Application::Impl {
             std::lock_guard lock(mtx);
             sessions[id] = s;
         }
-        res.set_header("Set-Cookie", std::format("{}={}; Path=/; HttpOnly; SameSite=Lax", kCookie, id));
+        res.set_header("Set-Cookie", cookie_header(id));
         return s;
     }
 
@@ -314,6 +315,55 @@ struct Application::Impl {
         if (app.options.session_store) {
             app.options.session_store->save(id, s.session.save());
         }
+    }
+
+    // OWASP-recommended security headers on every response.
+    void set_security_headers(httplib::Response& res) const {
+        const auto& o = app.options;
+        if (!o.content_security_policy.empty())
+            res.set_header("Content-Security-Policy", o.content_security_policy);
+        if (!o.referrer_policy.empty())
+            res.set_header("Referrer-Policy", o.referrer_policy);
+        res.set_header("X-Content-Type-Options", "nosniff");
+        res.set_header("X-Frame-Options", "SAMEORIGIN");
+        if (o.hsts)
+            res.set_header("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+    }
+
+    // Constant-time comparison to avoid timing attacks on tokens.
+    static bool constant_time_equal(std::string_view a, std::string_view b) {
+        if (a.size() != b.size()) return false;
+        unsigned char diff = 0;
+        for (std::size_t i = 0; i < a.size(); ++i) diff |= static_cast<unsigned char>(a[i] ^ b[i]);
+        return diff == 0;
+    }
+
+    // Regenerate the session ID (call after login to prevent session fixation).
+    // Returns the new ID; the caller must set the new cookie.
+    std::string rotate_session_id(const httplib::Request& req, httplib::Response& res) {
+        auto old_id = cookie_value(req, kCookie);
+        std::shared_ptr<SessionEntry> entry;
+        {
+            std::lock_guard lock(mtx);
+            auto it = sessions.find(old_id);
+            if (it == sessions.end()) return {};
+            entry = it->second;
+            sessions.erase(it);
+        }
+        auto new_id = new_session_id();
+        {
+            std::lock_guard lock(mtx);
+            sessions[new_id] = entry;
+        }
+        entry->csrf_token = new_random_token();  // also rotate CSRF token
+        res.set_header("Set-Cookie", cookie_header(new_id));
+        return new_id;
+    }
+
+    std::string cookie_header(std::string_view id) const {
+        std::string flags = "Path=/; HttpOnly; SameSite=Lax";
+        if (app.options.secure_cookies) flags += "; Secure";
+        return std::format("{}={}; {}", kCookie, id, flags);
     }
 
     void evict_pages(SessionEntry& s) const {
@@ -340,7 +390,15 @@ struct Application::Impl {
     // GET <mount>[?N]: render page instance N, or create one and redirect to it.
     void handle_get(const std::string& path, const Factory& factory, const httplib::Request& req,
                     httplib::Response& res) {
+        set_security_headers(res);
         auto entry = open_session(req, res);
+
+        // Auth gate: if configured, require a logged-in session before serving any page.
+        if (app.options.auth_gate && !app.options.auth_gate(entry->session)) {
+            res.status = 401;
+            res.set_content("Unauthorized", "text/plain; charset=utf-8");
+            return;
+        }
 
         // Wicket-style URLs: a bare numeric key (`/todo?3`) names the page instance.
         // `?3.7` names page instance 3 at version 7 (back button).
@@ -417,10 +475,16 @@ struct Application::Impl {
 
     // POST /_mw/<page>/<widget>: run the event, send changed regions.
     void handle_event(const httplib::Request& req, httplib::Response& res) {
+        set_security_headers(res);
         auto page_id = parse_int(req.matches[1].str());
         auto entry = find_session(req);
         if (!entry || !page_id) {
             res.set_header("HX-Refresh", "true");
+            return;
+        }
+        if (app.options.auth_gate && !app.options.auth_gate(entry->session)) {
+            res.status = 401;
+            res.set_content("Unauthorized", "text/plain; charset=utf-8");
             return;
         }
         PageSlot* slot = nullptr;
@@ -432,9 +496,9 @@ struct Application::Impl {
                 res.set_header("HX-Refresh", "true");
                 return;
             }
-            // CSRF: the token from the page's meta must match the session's.
+            // CSRF: the token from the page's meta must match the session's (constant-time).
             auto csrf_it = req.params.find("_mw_csrf");
-            if (csrf_it == req.params.end() || csrf_it->second != entry->csrf_token) {
+            if (csrf_it == req.params.end() || !constant_time_equal(csrf_it->second, entry->csrf_token)) {
                 res.status = 403;
                 res.set_content("CSRF token mismatch", "text/plain; charset=utf-8");
                 return;
@@ -480,6 +544,7 @@ struct Application::Impl {
     // The client re-polls immediately, so each request holds a server thread for
     // at most a few seconds instead of for the whole time the tab is open.
     void handle_events(const httplib::Request& req, httplib::Response& res) {
+        set_security_headers(res);
         auto page_id = parse_int(req.matches[1].str());
         auto entry = find_session(req);
         PageSlot* slot = nullptr;
@@ -564,6 +629,27 @@ void Application::serve(std::string path, std::string body, std::string content_
 
 void Application::route(std::string method, std::string pattern, RouteHandler handler) {
     impl_->routes.push_back({std::move(method), std::move(pattern), std::move(handler)});
+}
+
+std::string Application::rotate_session(const HttpRequest& req, HttpResponse& res) {
+    // Build a minimal httplib::Request from the HttpRequest to reuse the impl.
+    httplib::Request hreq;
+    if (!req.headers.empty()) {
+        std::string cookie_header;
+        for (const auto& [k, v] : req.headers) {
+            if (k == "Cookie") cookie_header = v;
+            hreq.headers.emplace(k, v);
+        }
+    }
+    // Reconstruct cookie from the HttpRequest headers
+    std::string cookie_str;
+    for (const auto& [k, v] : req.headers) if (k == "Cookie") cookie_str = v;
+    httplib::Request hreq2;
+    hreq2.headers.emplace("Cookie", cookie_str);
+    httplib::Response hres;
+    auto new_id = impl_->rotate_session_id(hreq2, hres);
+    for (const auto& [k, v] : hres.headers) res.headers.push_back({k, v});
+    return new_id;
 }
 
 void Application::stop() {

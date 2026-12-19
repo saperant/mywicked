@@ -1,0 +1,92 @@
+# Architecture & ecosystem
+
+Where mywicked fits, what surrounds it, and how the pieces connect in production.
+
+## The big picture
+
+```
+┌─────────────────────────────────────────────────────────┐
+│  Browser                                                 │
+│  ┌─────────────┐  ┌──────────────┐  ┌─────────────────┐  │
+│  │  htmx       │  │  mw.js       │  │  Canvas/WebGL    │  │
+│  │  (server)   │  │  (WASM host) │  │  (WASM host)    │  │
+│  └──────┬──────┘  └──────┬───────┘  └─────────────────┘  │
+├─────────┼────────────────┼──────────────────────────────────┤
+│  Reverse proxy / CDN (nginx, Caddy, Traefik, Cloudflare) │
+│  - TLS termination (Let's Encrypt)                        │
+│  - Static file caching                                   │
+│  - Rate limiting, IP blocking                            │
+│  - Optional: OAuth2/OIDC auth (oauth2-proxy, Pocket ID)  │
+├──────────────────────────────────────────────────────────┤
+│  mywicked Application (C++ binary)                        │
+│  ┌──────────┐  ┌───────────┐  ┌──────────────────────┐  │
+│  │ mw_core  │  │ mw_server │  │ mw_wasm (optional)   │  │
+│  │ html/ui/ │  │ HTTP +    │  │ runs in browser      │  │
+│  │ page     │  │ sessions  │  │                      │  │
+│  └──────────┘  └───────────┘  └──────────────────────┘  │
+├──────────────────────────────────────────────────────────┤
+│  Backend services                                        │
+│  - Database (PostgreSQL, SQLite, Redis)                  │
+│  - Session store (Redis via SessionStore)                │
+│  - Object storage (S3, MinIO)                            │
+│  - Message queue (Redis pub/sub, RabbitMQ)              │
+└──────────────────────────────────────────────────────────┘
+```
+
+## mywicked's role
+
+mywicked is the **application layer** — it does not compete with nginx or a database.
+It sits between the reverse proxy and your domain logic:
+
+| Layer | Tool | mywicked's relationship |
+|---|---|---|
+| Reverse proxy / CDN | nginx, Caddy, Traefik, Cloudflare | **Use together.** mywicked never replaces this. The proxy handles TLS, static files, rate limiting. |
+| Web framework | Django, Rails, Express, Wt | mywicked is in this category, but lighter: no ORM, no template engine, no middleware stack. HTML is C++ code. |
+| Frontend framework | React, Vue, Svelte | Alternative approach: mywicked sends HTML fragments (via htmx), not a JS bundle. WASM host is the opt-in for canvas-heavy UIs. |
+| HTTP server library | cpp-httplib (default), Drogon, Boost.Beast, uWebSockets, mongoose | mywicked uses cpp-httplib by default. The `mw_core` layers are host-neutral — only `app.cpp` changes if you swap. |
+| Database | PostgreSQL, SQLite, Redis | mywicked has no ORM. Use your C++ DB library directly in page handlers. |
+| Auth provider | Keycloak, Auth0, Pocket ID, oauth2-proxy | Recommended: let the reverse proxy handle auth. mywicked's `auth_gate` is a lightweight in-app check. |
+
+## Deployment patterns
+
+### Embedded device (e.g. toaster, sensor, industrial controller)
+
+```
+[Device on local network] → mywicked binary :8080
+                           → optional: Caddy/nginx on the device for TLS (self-signed)
+                           → SQLite on flash storage
+```
+
+- No external dependencies: htmx is bundled (`options.htmx_bundle`)
+- Small binary: ~337 KiB (MinSizeRel)
+- Few threads: `options.threads = 4`
+- Short poll timeout: `options.event_poll_timeout = 1s`
+
+### Cloud / high-traffic server
+
+```
+Internet → Caddy (TLS, rate limit, optional OIDC)
+        → mywicked app (localhost:8080, multiple instances behind LB)
+        → PostgreSQL (read replicas)
+        → Redis (SessionStore, pub/sub for push)
+```
+
+- Scale: run N app instances behind a load balancer; use Redis `SessionStore` for shared sessions
+- For >1000 concurrent connections per instance, swap cpp-httplib for Drogon/Boost.Beast (see [server-host.md](server-host.md#scaling-beyond-the-built-in-server))
+- `options.max_event_polls` caps long-poll resource usage
+
+### Hybrid: server + WASM
+
+```
+Server renders the page shell + data (htmx).
+WASM module (mw.js) handles interactive canvas/WebGL parts in the browser.
+Both share the same view code (mw_core).
+```
+
+## What mywicked does NOT do (by design)
+
+- **No ORM / database layer** — use your own C++ DB library
+- **No template engine** — HTML is C++ code (`h::div(...)`)
+- **No JS bundler / npm** — client JS is htmx + a small mw.js
+- **No built-in auth** — use a proxy-level OIDC or `options.auth_gate`
+- **No WebSocket server** — long-polling is used instead; add a WS library if needed

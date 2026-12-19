@@ -81,7 +81,9 @@ Build optimized: `cmake -S . -B build -DCMAKE_BUILD_TYPE=MinSizeRel && cmake --b
 Task-oriented guides live in [docs/](docs/README.md):
 [getting started](docs/getting-started.md) · [views and widgets](docs/views-and-widgets.md) ·
 [state and pages](docs/state-and-pages.md) · [HTML layer](docs/html-layer.md) ·
-[server host](docs/server-host.md) · [WebAssembly host + canvas](docs/wasm-host.md)
+[server host](docs/server-host.md) · [WebAssembly host + canvas](docs/wasm-host.md) ·
+[application kit](docs/app-kit.md) · [architecture & ecosystem](docs/architecture.md) ·
+[security guide](docs/security.md)
 
 ## The event cycle (`PageRuntime`)
 
@@ -257,6 +259,15 @@ emcmake cmake -S . -B build-wasm -DCMAKE_BUILD_TYPE=MinSizeRel && cmake --build 
 ctest --test-dir build-wasm                # core tests under node
 python3 -m http.server -d build-wasm/web 8000   # http://127.0.0.1:8000
 ```
+
+## Security
+
+Built-in: automatic XSS escaping, per-session CSRF tokens (constant-time validated),
+OWASP security headers (CSP, X-Frame-Options, X-Content-Type-Options, Referrer-Policy),
+HttpOnly/SameSite cookies, `auth_gate` for access control, and `rotate_session()` to
+prevent session fixation. See the [security guide](docs/security.md) for the threat
+model and production checklist, and [architecture](docs/architecture.md) for how
+mywicked fits with a reverse proxy (TLS, rate limiting) and backend services.
 
 ## Known limitations
 

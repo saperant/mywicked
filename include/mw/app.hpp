@@ -82,6 +82,20 @@ public:
         std::size_t max_event_polls = 0;
         // How long a long-poll waits for an invalidate before returning 204.
         std::chrono::seconds event_poll_timeout{5};
+        // Security headers sent with every HTML response. Set to empty to disable.
+        // Defaults are safe for most deployments; behind a TLS-terminating proxy
+        // you may want HSTS enabled.
+        std::string content_security_policy =
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data:; connect-src 'self'; frame-ancestors 'self'; "
+            "base-uri 'self'; form-action 'self'";
+        std::string referrer_policy = "strict-origin-when-cross-origin";
+        bool hsts = false;  // enable when serving over HTTPS
+        // Mark the session cookie Secure (sent only over HTTPS). Enable behind TLS.
+        bool secure_cookies = false;
+        // Require a logged-in session for all mounted pages. The page decides what
+        // "logged in" means via Session::get<bool>("mw:auth"). nullptr = no auth gate.
+        std::function<bool(const Session&)> auth_gate = nullptr;
         // Take the client address from X-Forwarded-For (behind a reverse proxy).
         bool trust_forwarded_for = false;
         // Extra markup for every page's <head> (meta tags, icons, fonts).
@@ -107,6 +121,11 @@ public:
     // DELETE; `pattern` is a regex matched against the whole path, its groups
     // land in HttpRequest::matches. Routes are matched before pages.
     void route(std::string method, std::string pattern, RouteHandler handler);
+
+    // Rotate the caller's session ID and CSRF token (call after successful login
+    // to prevent session fixation). Sets a new Set-Cookie header on `res`.
+    // Returns the new session ID, or empty if no session exists.
+    std::string rotate_session(const HttpRequest& req, HttpResponse& res);
 
     // Serves until stop() is called or the process ends.
     void listen(const std::string& host, int port);
