@@ -375,8 +375,15 @@ public:
     std::string save() const override { return std::to_string(n); }
     void restore(std::string_view data) override {
         int v = 0;
+#ifdef __EMSCRIPTEN__
+        // emscripten 3.1.61 libc++ lacks std::from_chars for int; use strtol.
+        v = static_cast<int>(std::strtol(std::string(data).c_str(), nullptr, 10));
+#else
         auto [end, ec] = std::from_chars(data.data(), data.data() + data.size(), v);
         if (ec == std::errc()) n = v;
+        return;
+#endif
+        n = v;
     }
     int n = 0;
 };

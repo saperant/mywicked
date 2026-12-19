@@ -94,7 +94,7 @@ void Canvas2d::set_line_dash(double offset, std::vector<double> dashes) {
 Canvas2d canvas2d(std::string_view dom_id) { return Canvas2d(dom_id); }
 
 void WebGL::clear_color(double r, double g, double b, double a) { raw().call<void>("clearColor", r, g, b, a); }
-void WebGL::clear() { raw().call<void>("clear", raw().get("COLOR_BUFFER_BIT")); }
+void WebGL::clear() { raw().call<void>("clear", raw()["COLOR_BUFFER_BIT"]); }
 void WebGL::viewport(int x, int y, int w, int h) { raw().call<void>("viewport", x, y, w, h); }
 void WebGL::enable(unsigned cap) { raw().call<void>("enable", cap); }
 void WebGL::disable(unsigned cap) { raw().call<void>("disable", cap); }
@@ -268,10 +268,11 @@ void fetch_resolved(int id, val data) {
 void fetch_json(std::string url, FetchHandler handler) {
     int id = next_fetch_id();
     fetch_handlers()[id] = std::move(handler);
+    // emscripten 3.1.61 wire.h requires std::string (not const char[N]) for val::call args.
     val::global("fetch")(url)
-        .call<val>("then", val::global("Function")("r", "return r.json()"))
-        .call<val>("then", val::global("Function")("d",
-            std::string("Module._mw_fetch_resolved(") + std::to_string(id) + ", d)"));
+        .call<val>(std::string("then"), val::global("Function")(std::string("r"), std::string("return r.json()")))
+        .call<val>(std::string("then"), val::global("Function")(std::string("d"),
+            std::string("Module._mw_fetch_resolved(") + std::to_string(id) + ", d)")));
 }
 
 #endif  // __EMSCRIPTEN__
