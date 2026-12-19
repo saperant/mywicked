@@ -268,11 +268,12 @@ void fetch_resolved(int id, val data) {
 void fetch_json(std::string url, FetchHandler handler) {
     int id = next_fetch_id();
     fetch_handlers()[id] = std::move(handler);
-    // emscripten 3.1.61 wire.h requires std::string (not const char[N]) for val::call args.
+    // emscripten 3.1.61 wire.h requires std::string (not const char[N]) for val
+    // arguments; the method name stays const char*.
     val::global("fetch")(url)
-        .call<val>(std::string("then"), val::global("Function")(std::string("r"), std::string("return r.json()")))
-        .call<val>(std::string("then"), val::global("Function")(std::string("d"),
-            std::string("Module._mw_fetch_resolved(") + std::to_string(id) + ", d)")));
+        .call<val>("then", val::global("Function")(std::string("r"), std::string("return r.json()")))
+        .call<val>("then", val::global("Function")(std::string("d"),
+            std::string("Module._mw_fetch_resolved(") + std::to_string(id) + ", d)"));
 }
 
 #endif  // __EMSCRIPTEN__
