@@ -1,0 +1,22 @@
+{
+  "name": "mywicked",
+  "version": "0.1.0",
+  "description": "A web UI for your C++ program: immediate-mode widgets rendered as HTML, served over HTTP + htmx or run as WebAssembly",
+  "homepage": "https://github.com/saperant/mywicked",
+  "license": "0BSD",
+  "supports": "!(uwp | wasm)",
+  "dependencies": [
+    {
+      "name": "cpp-httplib",
+      "version>=": "0.18.3"
+    },
+    {
+      "name": "vcpkg-cmake",
+      "host": true
+    },
+    {
+      "name": "vcpkg-cmake-config",
+      "host": true
+    }
+  ]
+}
