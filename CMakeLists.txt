@@ -118,6 +118,17 @@ if(MW_BUILD_TESTS)
   target_link_libraries(mw_tests PRIVATE mw_core)
   add_test(NAME mw_tests COMMAND mw_tests)
 
+  # HTTP-level tests: a real server on a free port (native only).
+  if(TARGET mw_server)
+    add_executable(mw_server_tests tests/server_tests.cpp)
+    target_link_libraries(mw_server_tests PRIVATE mw_server httplib::httplib)
+    add_test(NAME mw_server_tests COMMAND mw_server_tests)
+    set_tests_properties(mw_server_tests PROPERTIES TIMEOUT 60)
+    if(MW_EMBED_HTMX)
+      target_compile_definitions(mw_server_tests PRIVATE MW_EMBED_HTMX=1)
+    endif()
+  endif()
+
   # Browser-level tests for web/mw.js (needs Node.js).
   find_program(NODE_EXECUTABLE node)
   if(NODE_EXECUTABLE)
