@@ -99,6 +99,10 @@ else()
     # Reference embedded app: toaster web UI.
     add_executable(toaster examples/toaster.cpp)
     target_link_libraries(toaster PRIVATE mw_server)
+
+    # Embedding in an existing main loop: Application::start() + invalidate().
+    add_executable(embed examples/embed.cpp)
+    target_link_libraries(embed PRIVATE mw_server)
   endif()
 endif()
 

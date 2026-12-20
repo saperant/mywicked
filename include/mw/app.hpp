@@ -18,8 +18,13 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
+
+namespace httplib {
+class Server;
+}
 
 namespace mw {
 
@@ -130,12 +135,23 @@ public:
 
     // Serves until stop() is called or the process ends.
     void listen(const std::string& host, int port);
-    // Makes listen() return. Callable from any thread.
+    // Embedding: binds now and serves on a background thread, so the caller keeps its own
+    // main loop. Port 0 picks a free port. Returns the bound port; throws if binding fails.
+    // stop() (or the destructor) shuts the server down and joins the thread; call it from
+    // your own thread, not from a view or route handler.
+    int start(const std::string& host, int port);
+    // Makes listen() return, or ends a start()ed server. Callable from any thread.
     void stop();
+
+    // Re-renders every open page instance, or only those mounted at `mount`, and pushes the
+    // changed regions to their browsers. Call it from any thread after your program's state
+    // changes. Views run on server threads, so guard state they share with your own threads.
+    void invalidate(std::string_view mount = {});
 
     Options options;
 
 private:
+    void configure_(httplib::Server& server);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

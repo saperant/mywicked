@@ -70,6 +70,18 @@ needs no `'unsafe-inline'`.
 
 `app.stop()` makes `listen()` return; callable from any thread.
 
+### Embedding: `start()` and `invalidate()`
+
+`app.start(host, port)` is `listen()` for programs that already have a main loop: it binds
+immediately (throwing if it can't), serves on a background thread and returns the bound
+port (pass 0 for a free one). `app.stop()` or the destructor shuts it down and joins the
+thread; call it from your own thread, not from a handler.
+
+`app.invalidate()` re-renders every open page instance and pushes the changed regions to
+the browsers; `app.invalidate("/path")` limits it to pages mounted at that path. Call it
+from any thread after your state changes. Views run on server threads, so protect state
+shared with your own threads. See `examples/embed.cpp`.
+
 ## Security
 
 - **CSRF**: every event POST carries a per-session token (embedded in `#mw-meta[data-csrf]`,

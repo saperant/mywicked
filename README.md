@@ -39,6 +39,26 @@ app.listen("127.0.0.1", 8080);
 mw::wasm::host().mount<Counter>("counter", counter_view);
 ```
 
+## Embedding in your program
+
+Keep your own main loop. `start()` binds and serves on a background thread; `invalidate()`
+pushes your program's latest state to every open tab:
+
+```cpp
+mw::Application app;
+app.mount<View>("/", heater_view, "Heater");
+int port = app.start("127.0.0.1", 8080);  // returns at once; port 0 picks a free one
+
+while (running) {
+    step_control_loop();                   // your code, unchanged
+    if (readings_changed) app.invalidate();
+}
+app.stop();                                // or let the destructor do it
+```
+
+Views run on server threads, so guard state you share with your own threads (a mutex is
+enough). Full example: [`examples/embed.cpp`](examples/embed.cpp).
+
 ## How it compares
 
 | If you use… | You get | What mywicked does differently |
@@ -60,7 +80,7 @@ mw::wasm::host().mount<Counter>("counter", counter_view);
 | host | `mw/wasm.hpp` | `wasm::Host`: Emscripten bindings driven by `web/mw.js`, plus canvas drawing handles |
 | kit | `mw/app_kit.hpp` | `BasePage` (layout + nav), `form()`, `modal()`, `tabs()`, `data_table()`, `toast()`, `pagination()` |
 
-CMake targets: `mw_core` (layers 0-2), `mw_server`, `mw_wasm`, plus examples `demo`, `toaster`.
+CMake targets: `mw_core` (layers 0-2), `mw_server`, `mw_wasm`, plus examples `demo`, `toaster`, `embed`.
 Consume as a package (vcpkg or `cmake --install`): `find_package(mywicked CONFIG REQUIRED)`
 and link `mywicked::core`, `mywicked::server`, or `mywicked::wasm`.
 
