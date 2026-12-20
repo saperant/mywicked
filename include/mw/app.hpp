@@ -73,7 +73,8 @@ public:
         // or serve() your own copy to override.
         std::string htmx_src = "/_mw/htmx.min.js";
         // The htmx JavaScript served at /_mw/htmx.min.js when htmx_src points there.
-        // Empty = 404 (you must serve() it yourself or point htmx_src at a CDN).
+        // Empty = the htmx 2.0.4 compiled into mw_server (CMake option MW_EMBED_HTMX, on by
+        // default); 404 if that was turned off.
         std::string htmx_bundle;
         // Server threads. Every open page holds one for its event stream.
         std::size_t threads = 64;

@@ -307,11 +307,11 @@ mywicked fits with a reverse proxy (TLS, rate limiting) and backend services.
   [server host docs](docs/server-host.md#scaling-beyond-the-built-in-server).
 - Back-button versions require the page to implement `save()` / `restore()`; pages that
   don't will always render the latest state (a warning is logged on first `?N.M` access).
-- htmx is served by the app at `/_mw/htmx.min.js` from `options.htmx_bundle` (offline-ready).
-  Set `options.htmx_bundle` to htmx.min.js contents; empty = 404 with instructions.
+- htmx 2.0.4 is compiled in and served at `/_mw/htmx.min.js` (works offline). Override with
+  `options.htmx_bundle` or `options.htmx_src`; build with `-DMW_EMBED_HTMX=OFF` to leave it out.
 
 ## License
 
 [0BSD](LICENSE): use, copy, modify and distribute freely, no attribution required.
 Dependencies keep their own licenses: [cpp-httplib](https://github.com/yhirose/cpp-httplib)
-(MIT, fetched at build time) and [htmx](https://htmx.org) (0BSD, loaded by the browser).
+(MIT, fetched at build time) and [htmx](https://htmx.org) (0BSD, vendored in `third_party/htmx`).

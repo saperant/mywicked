@@ -196,7 +196,7 @@ app.example.com {
 - [ ] Database access uses prepared statements (no string-concatenated SQL)
 - [ ] `options.session_store` backed by Redis (not in-memory) for multi-instance
 - [ ] Secrets (DB passwords, API keys) in environment variables, never in code
-- [ ] `options.htmx_bundle` populated (no CDN dependency in production)
+- [ ] htmx served by the app (the default; no CDN dependency in production)
 - [ ] Regular dependency updates (cpp-httplib, htmx)
 - [ ] Log and monitor 401/403 rates for attack detection
 

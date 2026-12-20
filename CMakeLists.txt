@@ -74,6 +74,20 @@ else()
 
   add_library(mw_server src/app.cpp)
   add_library(mywicked::server ALIAS mw_server)
+
+  # htmx is compiled into the server library so pages work out of the box, offline too.
+  option(MW_EMBED_HTMX "Compile the vendored htmx into mw_server and serve it at /_mw/htmx.min.js" ON)
+  if(MW_EMBED_HTMX)
+    set(MW_HTMX_JS ${CMAKE_CURRENT_SOURCE_DIR}/third_party/htmx/htmx-2.0.4.min.js)
+    set(MW_HTMX_CPP ${CMAKE_CURRENT_BINARY_DIR}/generated/htmx_bundle.cpp)
+    add_custom_command(OUTPUT ${MW_HTMX_CPP}
+      COMMAND ${CMAKE_COMMAND} -DINPUT=${MW_HTMX_JS} -DOUTPUT=${MW_HTMX_CPP} -DSYMBOL=embedded_htmx
+              -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_file.cmake
+      DEPENDS ${MW_HTMX_JS} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_file.cmake
+      COMMENT "Embedding htmx 2.0.4")
+    target_sources(mw_server PRIVATE ${MW_HTMX_CPP})
+    target_compile_definitions(mw_server PRIVATE MW_EMBED_HTMX=1)
+  endif()
   target_link_libraries(mw_server PUBLIC mw_core Threads::Threads PRIVATE httplib::httplib)
   target_compile_options(mw_server PRIVATE -Wall -Wextra -Wpedantic)
   set_target_properties(mw_server PROPERTIES PUBLIC_HEADER "include/mw/app.hpp")
