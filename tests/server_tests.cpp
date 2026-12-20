@@ -121,6 +121,8 @@ int main() {
         auto r = http.Get("/_mw/1/events?since=0", with_cookie);
         CHECK(r && r->status == 200);
         CHECK(r && contains(r->body, "External: 5"));
+        // The client polls on from the push generation, not the render version.
+        CHECK(r && r->get_header_value("X-MW-Generation") == "1");
     }
     // invalidate("/other") leaves pages mounted elsewhere alone: the poll times out.
     external = 6;

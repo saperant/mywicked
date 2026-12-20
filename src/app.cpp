@@ -82,11 +82,11 @@ constexpr std::string_view kJs = R"js(
         try {
           const r = await fetch(m.dataset.events + '?since=' + since);
           if (r.status === 410) { polling = false; return; }
-          if (r.status === 200) {
-            apply(await r.text());
-            const cur = meta();
-            if (cur) since = Number(cur.dataset.version) || since;
-          }
+          // The server's push generation, not the render version: events bump the
+          // render version too, which would make this tab skip the next pushes.
+          const gen = Number(r.headers.get('X-MW-Generation'));
+          if (gen) since = gen;
+          if (r.status === 200) apply(await r.text());
         } catch (_) { /* network error: retry after a pause */ }
         if (!polling) return;
         await new Promise(r => setTimeout(r, 100));
@@ -96,6 +96,11 @@ constexpr std::string_view kJs = R"js(
     // Stop polling when the page is hidden for a long time is left to the browser's
     // fetch lifecycle; the server times out idle polls in ~5 s.
   }
+  // Elements marked data-mw-dismiss (kit::toast) remove themselves when clicked.
+  document.addEventListener('click', (e) => {
+    const el = e.target.closest && e.target.closest('[data-mw-dismiss]');
+    if (el) el.remove();
+  });
   document.addEventListener('htmx:responseError', (e) => {
     let box = document.getElementById('mw-error');
     if (!box) { box = document.createElement('pre'); box.id = 'mw-error'; box.onclick = () => box.remove(); document.body.append(box); }
@@ -581,6 +586,7 @@ struct Application::Impl {
             push->cv.wait_for(lock, app.options.event_poll_timeout, [&] { return push->generation > since; });
             gen = push->generation;
         }
+        res.set_header("X-MW-Generation", std::to_string(gen));  // the client's next `since`
         if (gen <= since) {  // timeout: nothing new
             res.status = 204;
             return;

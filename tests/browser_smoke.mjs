@@ -69,6 +69,27 @@ try {
       .then(() => check(true, 'embed: setpoint applies'), () => check(false, 'embed: setpoint applies'));
     check(errors.length === 0, `embed: no console errors${errors.length ? ': ' + errors.join(' | ') : ''}`);
   }
+
+  // toaster: a device thread pushes the countdown to every open tab, including the one
+  // that clicked (its render version runs ahead of the push generation).
+  procs.push(await serve('toaster', ['127.0.0.1', '18082'], 18082));
+  {
+    const errors = [];
+    const clicker = await newPage(browser, errors);
+    const watcher = await newPage(browser, errors);
+    await clicker.goto('http://127.0.0.1:18082/');
+    await watcher.goto('http://127.0.0.1:18082/');
+    await clicker.click('button:has-text("Start")');
+    const left = async (p) => Number(((await p.textContent('body')).match(/(\d+) s left/) ?? [])[1]);
+    await clicker.waitForFunction(() => /\d+ s left/.test(document.body.textContent), null, { timeout: 5000 });
+    const start = await left(clicker);
+    await sleep(2500);
+    check(start - (await left(clicker)) >= 2, 'toaster: countdown pushed to the clicking tab');
+    check(start - (await left(watcher)) >= 2, 'toaster: countdown pushed to another tab');
+    await clicker.click('.mw-toast');
+    check((await clicker.$('.mw-toast')) === null, 'toaster: toast dismissed on click');
+    check(errors.length === 0, `toaster: no console errors${errors.length ? ': ' + errors.join(' | ') : ''}`);
+  }
 } finally {
   await browser.close();
   for (const p of procs) p.kill();
