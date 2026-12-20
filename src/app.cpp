@@ -780,7 +780,11 @@ int Application::start(const std::string& host, int port) {
     impl_->stopping = false;
     impl_->server = server.get();
     impl_->owned_server = std::move(server);
-    impl_->background = std::thread([srv = impl_->owned_server.get()] { srv->listen_after_bind(); });
+    auto* srv = impl_->owned_server.get();
+    impl_->background = std::thread([srv] { srv->listen_after_bind(); });
+    // httplib's stop() does nothing until the accept loop runs, so an early stop() would
+    // be lost and leave the thread serving forever. Return only once it is running.
+    while (!srv->is_running()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
     return bound;
 }
 

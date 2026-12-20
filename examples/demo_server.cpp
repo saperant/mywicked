@@ -1,6 +1,8 @@
 // Server-side rendering demo: the shared pages behind HTTP, plus site navigation.
 #include <mw/app.hpp>
 
+#include <string>
+
 #include "demo_pages.hpp"
 
 namespace h = mw::html;
@@ -34,5 +36,5 @@ int main(int argc, char** argv) {
         res.content_type = "application/json";
         res.body = std::format(R"({{"hello":"{}"}})", req.matches.at(1));
     });
-    app.listen(argc > 1 ? argv[1] : "127.0.0.1", 8080);
+    app.listen(argc > 1 ? argv[1] : "127.0.0.1", argc > 2 ? std::stoi(argv[2]) : 8080);
 }

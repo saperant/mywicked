@@ -143,6 +143,14 @@ int main() {
         CHECK(!after.Get("/_mw/client.js"));
     }
 
+    // stop() right after start() must not be lost (it once left the server running forever).
+    for (int i = 0; i < 20; ++i) {
+        mw::Application quick;
+        quick.mount<Counter>("/", counter_view);
+        CHECK(quick.start("127.0.0.1", 0) > 0);
+        quick.stop();
+    }
+
     if (failures) {
         std::cerr << failures << " server check(s) failed\n";
         return 1;
