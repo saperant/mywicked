@@ -6,6 +6,9 @@
   `/_mw/client.js` so the default CSP no longer blocks events.
 - Embedding: `Application::start()` (background thread, port 0) and `Application::invalidate()`,
   `examples/embed.cpp`.
+- Tests: HTTP-level server tests, Chromium smoke test of the examples, and vcpkg/Conan
+  package builds, all in CI.
+- Small-board defaults: 16 threads, long polls capped at threads - 4 with Retry-After.
 - Release prep for 0.1.0: `CHANGELOG.md`, vcpkg port in `packaging/vcpkg`, `conanfile.py`.
 - Persistence hook (WebAssembly): `Page::save()` / `Page::restore()` and
   `Session::save()` / `Session::restore()` virtual methods; `PageRuntime::save()` /
@@ -35,11 +38,9 @@
 
 ## Next
 
-- Tag v0.1.0, fill in the vcpkg port's SHA512, and verify the port and Conan recipe
-  (neither could be built in the sandbox that wrote them).
+- Tag v0.1.0 and fill in the vcpkg port's SHA512 (the port and Conan recipe are built
+  from the checkout in CI).
 - Submit to vcpkg / ConanCenter when ready (see `packaging/README.md`).
-- Server-host tests: there are none for `Application` (only core and mw.js are tested);
-  an HTTP-level test would have caught the inert-pages bug.
 
 ## Later
 
