@@ -2,6 +2,11 @@
 
 ## Done
 
+- Out-of-the-box fix: htmx compiled in (`MW_EMBED_HTMX`), client script served from
+  `/_mw/client.js` so the default CSP no longer blocks events.
+- Embedding: `Application::start()` (background thread, port 0) and `Application::invalidate()`,
+  `examples/embed.cpp`.
+- Release prep for 0.1.0: `CHANGELOG.md`, vcpkg port in `packaging/vcpkg`, `conanfile.py`.
 - Persistence hook (WebAssembly): `Page::save()` / `Page::restore()` and
   `Session::save()` / `Session::restore()` virtual methods; `PageRuntime::save()` /
   `restore()` combine them. `web/mw.js` persists to localStorage (keyed by page
@@ -30,7 +35,11 @@
 
 ## Next
 
-- (nothing blocking — all known issues resolved)
+- Tag v0.1.0, fill in the vcpkg port's SHA512, and verify the port and Conan recipe
+  (neither could be built in the sandbox that wrote them).
+- Submit to vcpkg / ConanCenter when ready (see `packaging/README.md`).
+- Server-host tests: there are none for `Application` (only core and mw.js are tested);
+  an HTTP-level test would have caught the inert-pages bug.
 
 ## Later
 

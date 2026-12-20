@@ -58,7 +58,7 @@ It sits between the reverse proxy and your domain logic:
                            → SQLite on flash storage
 ```
 
-- No external dependencies: htmx is bundled (`options.htmx_bundle`)
+- No external dependencies: htmx 2.0.4 is compiled in (`MW_EMBED_HTMX`)
 - Small binary: ~337 KiB (MinSizeRel)
 - Few threads: `options.threads = 4`
 - Short poll timeout: `options.event_poll_timeout = 1s`

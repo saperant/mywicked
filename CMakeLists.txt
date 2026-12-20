@@ -1,6 +1,10 @@
 cmake_minimum_required(VERSION 3.24)
 project(mywicked VERSION 0.1.0 LANGUAGES CXX)
 
+# Packagers (vcpkg, Conan) turn these off; they default to on only for a top-level build.
+option(MW_BUILD_EXAMPLES "Build the example programs" ${PROJECT_IS_TOP_LEVEL})
+option(MW_BUILD_TESTS "Build the tests" ${PROJECT_IS_TOP_LEVEL})
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -74,23 +78,41 @@ else()
 
   add_library(mw_server src/app.cpp)
   add_library(mywicked::server ALIAS mw_server)
+
+  # htmx is compiled into the server library so pages work out of the box, offline too.
+  option(MW_EMBED_HTMX "Compile the vendored htmx into mw_server and serve it at /_mw/htmx.min.js" ON)
+  if(MW_EMBED_HTMX)
+    set(MW_HTMX_JS ${CMAKE_CURRENT_SOURCE_DIR}/third_party/htmx/htmx-2.0.4.min.js)
+    set(MW_HTMX_CPP ${CMAKE_CURRENT_BINARY_DIR}/generated/htmx_bundle.cpp)
+    add_custom_command(OUTPUT ${MW_HTMX_CPP}
+      COMMAND ${CMAKE_COMMAND} -DINPUT=${MW_HTMX_JS} -DOUTPUT=${MW_HTMX_CPP} -DSYMBOL=embedded_htmx
+              -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_file.cmake
+      DEPENDS ${MW_HTMX_JS} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_file.cmake
+      COMMENT "Embedding htmx 2.0.4")
+    target_sources(mw_server PRIVATE ${MW_HTMX_CPP})
+    target_compile_definitions(mw_server PRIVATE MW_EMBED_HTMX=1)
+  endif()
   target_link_libraries(mw_server PUBLIC mw_core Threads::Threads PRIVATE httplib::httplib)
   target_compile_options(mw_server PRIVATE -Wall -Wextra -Wpedantic)
   set_target_properties(mw_server PROPERTIES PUBLIC_HEADER "include/mw/app.hpp")
 
-  if(PROJECT_IS_TOP_LEVEL)
+  if(MW_BUILD_EXAMPLES)
     add_executable(demo examples/demo_server.cpp)
     target_link_libraries(demo PRIVATE mw_server)
 
     # Reference embedded app: toaster web UI.
     add_executable(toaster examples/toaster.cpp)
     target_link_libraries(toaster PRIVATE mw_server)
+
+    # Embedding in an existing main loop: Application::start() + invalidate().
+    add_executable(embed examples/embed.cpp)
+    target_link_libraries(embed PRIVATE mw_server)
   endif()
 endif()
 
 # Core tests; under Emscripten they run in node via CMAKE_CROSSCOMPILING_EMULATOR.
 # Examples and tests only when mywicked is built on its own, not when embedded.
-if(PROJECT_IS_TOP_LEVEL)
+if(MW_BUILD_TESTS)
   enable_testing()
   add_executable(mw_tests tests/tests.cpp)
   target_link_libraries(mw_tests PRIVATE mw_core)

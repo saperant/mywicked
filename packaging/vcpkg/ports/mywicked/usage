@@ -1,0 +1,4 @@
+mywicked provides CMake targets:
+
+  find_package(mywicked CONFIG REQUIRED)
+  target_link_libraries(main PRIVATE mywicked::server)   # HTTP host (includes mywicked::core)

@@ -52,18 +52,35 @@ dispatch pass (sent with the event's response even when it redirects).
 ```cpp
 app.options.max_pages_per_session = 20;          // oldest page instance is dropped
 app.options.session_timeout = std::chrono::minutes{30};
-app.options.htmx_src = "https://unpkg.com/htmx.org@2.0.4/dist/htmx.min.js";  // default
+app.options.htmx_src = "/_mw/htmx.min.js";  // default: htmx 2.0.4 compiled into mw_server
 app.options.threads = 64;                        // server threads; every open page holds one for its stream
 app.options.trust_forwarded_for = true;           // behind a reverse proxy: use X-Forwarded-For
 app.options.head_html = "<meta name='viewport' content='width=device-width'>";
 app.options.session_store = &my_store;           // external session persistence (nullptr = in-memory)
 ```
 
-htmx is loaded from unpkg by default. To work offline, `serve()` a local copy and point
-`htmx_src` at it, e.g. `app.serve("/_mw/htmx-2.0.4.min.js", src, "text/javascript")` +
-`app.options.htmx_src = "/_mw/htmx-2.0.4.min.js"`.
+htmx 2.0.4 is compiled into `mw_server` and served at `/_mw/htmx.min.js`, so pages work
+offline and on devices with no internet access. To use another htmx, set
+`app.options.htmx_bundle` to its source, or point `htmx_src` at a CDN. Configure with
+`-DMW_EMBED_HTMX=OFF` to leave it out (about 50 KiB); you must then supply htmx yourself.
+
+mywicked's own client script is served at `/_mw/client.js`, and scripts added with
+`add_script()` at `/_mw/app.js`, so the default Content-Security-Policy (`script-src 'self'`)
+needs no `'unsafe-inline'`.
 
 `app.stop()` makes `listen()` return; callable from any thread.
+
+### Embedding: `start()` and `invalidate()`
+
+`app.start(host, port)` is `listen()` for programs that already have a main loop: it binds
+immediately (throwing if it can't), serves on a background thread and returns the bound
+port (pass 0 for a free one). `app.stop()` or the destructor shuts it down and joins the
+thread; call it from your own thread, not from a handler.
+
+`app.invalidate()` re-renders every open page instance and pushes the changed regions to
+the browsers; `app.invalidate("/path")` limits it to pages mounted at that path. Call it
+from any thread after your state changes. Views run on server threads, so protect state
+shared with your own threads. See `examples/embed.cpp`.
 
 ## Security
 
@@ -113,9 +130,9 @@ objects (e.g. `TodoList`, `User`), then use that subclass when constructing the 
 - Locking is per-page: requests to different page instances in the same session do not
   block each other. Session-level operations (page creation, session data) use a
   session-wide mutex.
-- htmx is served by the app itself at `/_mw/htmx.min.js` from `options.htmx_bundle`.
-  Populate `options.htmx_bundle` with the contents of htmx.min.js (v2.x) to work fully
-  offline, or set `options.htmx_src` to a CDN URL / your own `serve()`d file.
+- htmx is served by the app itself at `/_mw/htmx.min.js` (the compiled-in 2.0.4 unless
+  `options.htmx_bundle` is set), so it works fully offline. Set `options.htmx_src` to a CDN
+  URL or your own `serve()`d file to load it from elsewhere.
 
 ## Scaling beyond the built-in server
 

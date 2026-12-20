@@ -1,9 +1,26 @@
 # mywicked
 
-C++20 UI combining ideas from Apache Wicket (stateful pages), immediate-mode
-GUIs (the UI is a function re-run per event; widgets return what happened) and
-htmx (HTML fragments as the update format). The same views run either
-**server-side** (HTTP + htmx) or **in the browser** (WebAssembly + `web/mw.js`).
+**A web UI for your C++ program, written in C++, with no JavaScript to write.**
+
+You have a C++ process: a device controller, a robot, a simulation, a game server, a
+lab instrument, an internal tool. You want to see its state and control it from a browser.
+Today the usual answer is to hand-roll a REST API plus a JavaScript frontend, or to pull in a
+framework that takes over your program. mywicked is the small option in between:
+
+- **Write the UI like Dear ImGui.** The view is a plain function re-run per event, and
+  `if (ui.button("Reset")) reset();` is the whole event handler. No callbacks, no bindings.
+- **Get real HTML.** Output is ordinary, accessible, styleable HTML, updated by sending only
+  the regions that changed (htmx-style fragments), not a canvas streamed pixel by pixel.
+- **Keep your program.** Link a library, mount a view, call `listen()` on a thread of your
+  choice. Your state lives in your own structs; `Page::invalidate()` pushes changes from any thread.
+- **Stay small.** A complete control-panel app is a **337 KiB** binary; events answer in
+  under a millisecond. One dependency (cpp-httplib).
+- **Run it anywhere.** The same views run server-side (HTTP + htmx) or entirely in the
+  browser as WebAssembly.
+- **Use it freely.** [0BSD](LICENSE): no attribution, no copyleft, no commercial licence.
+
+Under the hood it combines Apache Wicket (stateful pages), immediate-mode GUIs (widgets
+return what happened) and htmx (HTML fragments as the update format).
 
 ```cpp
 struct Counter { int count = 0; };
@@ -22,6 +39,36 @@ app.listen("127.0.0.1", 8080);
 mw::wasm::host().mount<Counter>("counter", counter_view);
 ```
 
+## Embedding in your program
+
+Keep your own main loop. `start()` binds and serves on a background thread; `invalidate()`
+pushes your program's latest state to every open tab:
+
+```cpp
+mw::Application app;
+app.mount<View>("/", heater_view, "Heater");
+int port = app.start("127.0.0.1", 8080);  // returns at once; port 0 picks a free one
+
+while (running) {
+    step_control_loop();                   // your code, unchanged
+    if (readings_changed) app.invalidate();
+}
+app.stop();                                // or let the destructor do it
+```
+
+Views run on server threads, so guard state you share with your own threads (a mutex is
+enough). Full example: [`examples/embed.cpp`](examples/embed.cpp).
+
+## How it compares
+
+| If you use… | You get | What mywicked does differently |
+|---|---|---|
+| [Wt](https://www.webtoolkit.eu/) | A full C++ widget toolkit for web apps | Much smaller, and doesn't own your program's structure. 0BSD instead of GPL-or-commercial |
+| [Drogon](https://github.com/drogonframework/drogon), [Crow](https://crowcpp.org/), cpp-httplib | A fast HTTP server | You still write the frontend and the API between them. mywicked is the UI layer, with no API to design |
+| [WebUI](https://webui.me/) | Your installed browser as a desktop GUI | The UI is written in HTML/JS there. Here the UI is C++, and it works over a network |
+| [Dear ImGui](https://github.com/ocornut/imgui) + imgui-ws / netImgui | The immediate-mode style, drawn remotely | Same style, but the output is real HTML: selectable text, forms, accessibility, CSS, small updates |
+| [Nui](https://github.com/NuiCpp/Nui) | A reactive C++→WebAssembly frontend | mywicked also runs server-side with no WASM toolchain, and uses immediate-mode views, not reactive bindings |
+
 ## Layers
 
 | Layer | Header | What it is |
@@ -33,7 +80,7 @@ mw::wasm::host().mount<Counter>("counter", counter_view);
 | host | `mw/wasm.hpp` | `wasm::Host`: Emscripten bindings driven by `web/mw.js`, plus canvas drawing handles |
 | kit | `mw/app_kit.hpp` | `BasePage` (layout + nav), `form()`, `modal()`, `tabs()`, `data_table()`, `toast()`, `pagination()` |
 
-CMake targets: `mw_core` (layers 0-2), `mw_server`, `mw_wasm`, plus examples `demo`, `toaster`.
+CMake targets: `mw_core` (layers 0-2), `mw_server`, `mw_wasm`, plus examples `demo`, `toaster`, `embed`.
 Consume as a package (vcpkg or `cmake --install`): `find_package(mywicked CONFIG REQUIRED)`
 and link `mywicked::core`, `mywicked::server`, or `mywicked::wasm`.
 
@@ -280,11 +327,11 @@ mywicked fits with a reverse proxy (TLS, rate limiting) and backend services.
   [server host docs](docs/server-host.md#scaling-beyond-the-built-in-server).
 - Back-button versions require the page to implement `save()` / `restore()`; pages that
   don't will always render the latest state (a warning is logged on first `?N.M` access).
-- htmx is served by the app at `/_mw/htmx.min.js` from `options.htmx_bundle` (offline-ready).
-  Set `options.htmx_bundle` to htmx.min.js contents; empty = 404 with instructions.
+- htmx 2.0.4 is compiled in and served at `/_mw/htmx.min.js` (works offline). Override with
+  `options.htmx_bundle` or `options.htmx_src`; build with `-DMW_EMBED_HTMX=OFF` to leave it out.
 
 ## License
 
 [0BSD](LICENSE): use, copy, modify and distribute freely, no attribution required.
 Dependencies keep their own licenses: [cpp-httplib](https://github.com/yhirose/cpp-httplib)
-(MIT, fetched at build time) and [htmx](https://htmx.org) (0BSD, loaded by the browser).
+(MIT, fetched at build time) and [htmx](https://htmx.org) (0BSD, vendored in `third_party/htmx`).
