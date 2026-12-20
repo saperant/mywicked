@@ -21,6 +21,11 @@ jobs:
         run: cmake --build build -j
       - name: Test
         run: ctest --test-dir build --output-on-failure
+      - name: Browser smoke test (Chromium against demo and embed)
+        run: |
+          npm install --no-save playwright@1
+          npx playwright install --with-deps chromium
+          node tests/browser_smoke.mjs build
 
   wasm:
     runs-on: ubuntu-latest
@@ -36,3 +41,48 @@ jobs:
         run: cmake --build build-wasm -j
       - name: Test (WASM, node)
         run: ctest --test-dir build-wasm --output-on-failure
+
+  # Package recipes: build mywicked through each package manager from this commit's
+  # sources, then build and run test_package/ against the result.
+  vcpkg:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Overlay port built from this checkout
+        run: |
+          # The published port downloads the release tarball; here it uses the checkout.
+          mkdir -p "$RUNNER_TEMP/ports"
+          cp -r packaging/vcpkg/ports/mywicked "$RUNNER_TEMP/ports/"
+          python3 - "$RUNNER_TEMP/ports/mywicked/portfile.cmake" "$GITHUB_WORKSPACE" <<'PY'
+          import re, sys
+          path, src = sys.argv[1], sys.argv[2]
+          text = open(path).read()
+          text = re.sub(r"vcpkg_from_github\(.*?\n\)\n", f'set(SOURCE_PATH "{src}")\n', text, count=1, flags=re.S)
+          open(path, "w").write(text)
+          PY
+          head -3 "$RUNNER_TEMP/ports/mywicked/portfile.cmake"
+      - name: vcpkg install
+        run: |
+          # Outside the checkout: its vcpkg.json would switch vcpkg to manifest mode.
+          cd "$RUNNER_TEMP"
+          "$VCPKG_INSTALLATION_ROOT/vcpkg" install mywicked --overlay-ports="$RUNNER_TEMP/ports" \
+            || { cat "$VCPKG_INSTALLATION_ROOT"/buildtrees/mywicked/*.log; exit 1; }
+      - name: Build and run test_package
+        run: |
+          cmake -S test_package -B build-tp \
+            -DCMAKE_TOOLCHAIN_FILE="$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" \
+            -DVCPKG_MANIFEST_MODE=OFF
+          cmake --build build-tp
+          ./build-tp/test_package
+
+  conan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Conan
+        run: |
+          pip install conan
+          conan profile detect
+          sed -i 's/compiler.cppstd=.*/compiler.cppstd=20/' "$(conan profile path default)"
+      - name: conan create (builds the package and runs test_package/)
+        run: conan create . --build=missing

@@ -265,13 +265,14 @@ inline void toast_show(ToastState& t, std::string message, std::string type = "i
     t.type = std::move(type);
 }
 
-// Renders the toast overlay if a message is set. Click-to-dismiss is handled
-// by the onclick attribute; the message clears on the next event.
+// Renders the toast overlay if a message is set. Click-to-dismiss is handled by
+// the client script ([data-mw-dismiss], no inline handler, so the CSP allows it);
+// the message clears on the next event.
 inline void toast(mw::Ui& ui, ToastState& t) {
     if (t.message.empty()) return;
     ui.region("toast", [&] {
         ui.add(h::div(h::cls("mw-toast " + t.type),
-                     h::attr("onclick", "this.remove()"),
+                     h::attr("data-mw-dismiss", ""),
                      t.message));
     });
 }

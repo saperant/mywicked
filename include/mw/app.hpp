@@ -17,6 +17,7 @@
 #include <chrono>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -81,11 +82,14 @@ public:
         // Empty = the htmx 2.0.4 compiled into mw_server (CMake option MW_EMBED_HTMX, on by
         // default); 404 if that was turned off.
         std::string htmx_bundle;
-        // Server threads. Every open page holds one for its event stream.
-        std::size_t threads = 64;
-        // Max concurrent long-poll event streams across all sessions. Excess polls
-        // get an immediate 204 (the client retries). 0 = unlimited.
-        std::size_t max_event_polls = 0;
+        // Server threads. Each open tab holds one while its long poll waits; clicks and
+        // page loads need free ones. 16 suits a small board; raise it for many tabs.
+        std::size_t threads = 16;
+        // Max concurrent long-poll event streams across all sessions. Excess polls get a
+        // 204 with Retry-After, and that tab re-polls a couple of seconds later (it misses
+        // no pushes, they arrive late). Unset = threads - 4, so 4 threads always stay free
+        // for clicks and page loads. 0 = unlimited.
+        std::optional<std::size_t> max_event_polls;
         // How long a long-poll waits for an invalidate before returning 204.
         std::chrono::seconds event_poll_timeout{5};
         // Security headers sent with every HTML response. Set to empty to disable.

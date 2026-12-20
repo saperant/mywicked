@@ -75,6 +75,12 @@ export async function load(factory) {
   style.textContent = mod.css();
   document.head.prepend(style);
 
+  // Elements marked data-mw-dismiss (kit::toast) remove themselves when clicked.
+  document.addEventListener('click', (e) => {
+    const el = e.target.closest && e.target.closest('[data-mw-dismiss]');
+    if (el) el.remove();
+  });
+
   // Restore shared session state once, before any mount.
   restoreSession(mod);
 

@@ -82,11 +82,14 @@ constexpr std::string_view kJs = R"js(
         try {
           const r = await fetch(m.dataset.events + '?since=' + since);
           if (r.status === 410) { polling = false; return; }
-          if (r.status === 200) {
-            apply(await r.text());
-            const cur = meta();
-            if (cur) since = Number(cur.dataset.version) || since;
-          }
+          // The server's push generation, not the render version: events bump the
+          // render version too, which would make this tab skip the next pushes.
+          const gen = Number(r.headers.get('X-MW-Generation'));
+          if (gen) since = gen;
+          if (r.status === 200) apply(await r.text());
+          // The server is at its poll limit: come back later instead of hammering it.
+          const wait = Number(r.headers.get('Retry-After'));
+          if (wait) { await new Promise(res => setTimeout(res, wait * 1000)); continue; }
         } catch (_) { /* network error: retry after a pause */ }
         if (!polling) return;
         await new Promise(r => setTimeout(r, 100));
@@ -96,6 +99,11 @@ constexpr std::string_view kJs = R"js(
     // Stop polling when the page is hidden for a long time is left to the browser's
     // fetch lifecycle; the server times out idle polls in ~5 s.
   }
+  // Elements marked data-mw-dismiss (kit::toast) remove themselves when clicked.
+  document.addEventListener('click', (e) => {
+    const el = e.target.closest && e.target.closest('[data-mw-dismiss]');
+    if (el) el.remove();
+  });
   document.addEventListener('htmx:responseError', (e) => {
     let box = document.getElementById('mw-error');
     if (!box) { box = document.createElement('pre'); box.id = 'mw-error'; box.onclick = () => box.remove(); document.body.append(box); }
@@ -581,6 +589,7 @@ struct Application::Impl {
             push->cv.wait_for(lock, app.options.event_poll_timeout, [&] { return push->generation > since; });
             gen = push->generation;
         }
+        res.set_header("X-MW-Generation", std::to_string(gen));  // the client's next `since`
         if (gen <= since) {  // timeout: nothing new
             res.status = 204;
             return;
@@ -725,15 +734,16 @@ void Application::configure_(httplib::Server& server) {
         res.set_content(std::string(js), "application/javascript; charset=utf-8");
     });
     server.Get(R"(/_mw/(\d+)/events)", [this](const httplib::Request& req, httplib::Response& res) {
-        // Cap concurrent long-polls to protect the thread pool.
-        if (options.max_event_polls > 0) {
+        // Cap concurrent long-polls so clicks and page loads always find a free thread.
+        std::size_t cap = options.max_event_polls.value_or(options.threads > 5 ? options.threads - 4 : 1);
+        if (cap > 0) {
             std::lock_guard lock(impl_->poll_count_mtx);
-            if (impl_->poll_count >= options.max_event_polls) {
-                res.status = 204;  // client retries immediately
+            if (impl_->poll_count >= cap) {
+                res.status = 204;
+                res.set_header("Retry-After", "2");  // the client waits before re-polling
                 return;
             }
             ++impl_->poll_count;
-            res.set_header("X-mw-poll", "1");  // marker so we can decrement on completion
         }
         struct PollGuard {
             Application::Impl* impl;
@@ -743,7 +753,7 @@ void Application::configure_(httplib::Server& server) {
                     if (impl->poll_count > 0) --impl->poll_count;
                 }
             }
-        } guard{options.max_event_polls > 0 ? impl_.get() : nullptr};
+        } guard{cap > 0 ? impl_.get() : nullptr};
         impl_->handle_events(req, res);
     });
     server.Post(R"(/_mw/(\d+)/([\w-]+))", [this](const httplib::Request& req, httplib::Response& res) {
@@ -780,7 +790,11 @@ int Application::start(const std::string& host, int port) {
     impl_->stopping = false;
     impl_->server = server.get();
     impl_->owned_server = std::move(server);
-    impl_->background = std::thread([srv = impl_->owned_server.get()] { srv->listen_after_bind(); });
+    auto* srv = impl_->owned_server.get();
+    impl_->background = std::thread([srv] { srv->listen_after_bind(); });
+    // httplib's stop() does nothing until the accept loop runs, so an early stop() would
+    // be lost and leave the thread serving forever. Return only once it is running.
+    while (!srv->is_running()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
     return bound;
 }
 

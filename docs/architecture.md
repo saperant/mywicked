@@ -60,7 +60,8 @@ It sits between the reverse proxy and your domain logic:
 
 - No external dependencies: htmx 2.0.4 is compiled in (`MW_EMBED_HTMX`)
 - Small binary: ~337 KiB (MinSizeRel)
-- Few threads: `options.threads = 4`
+- Few threads: the default `options.threads = 16` keeps 4 free for clicks; lower it for
+  a single-user panel (e.g. `threads = 6` allows 2 live tabs)
 - Short poll timeout: `options.event_poll_timeout = 1s`
 - Plain HTTP on a trusted LAN, or Caddy with self-signed cert for TLS — see
   [security guide](security.md#deployment-with-caddy-reverse-proxy) Option B

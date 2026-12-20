@@ -53,7 +53,8 @@ dispatch pass (sent with the event's response even when it redirects).
 app.options.max_pages_per_session = 20;          // oldest page instance is dropped
 app.options.session_timeout = std::chrono::minutes{30};
 app.options.htmx_src = "/_mw/htmx.min.js";  // default: htmx 2.0.4 compiled into mw_server
-app.options.threads = 64;                        // server threads; every open page holds one for its stream
+app.options.threads = 16;                        // server threads; each open tab holds one while it long-polls
+app.options.max_event_polls = 12;                // default: threads - 4, so clicks always find a thread
 app.options.trust_forwarded_for = true;           // behind a reverse proxy: use X-Forwarded-For
 app.options.head_html = "<meta name='viewport' content='width=device-width'>";
 app.options.session_store = &my_store;           // external session persistence (nullptr = in-memory)
@@ -125,8 +126,10 @@ objects (e.g. `TodoList`, `User`), then use that subclass when constructing the 
 ## Known limitations
 
 - Each long-poll holds a server thread for up to `options.event_poll_timeout` (default 5 s).
-  Set `options.max_event_polls` to cap concurrent polls globally (excess clients get 204
-  and retry immediately), and raise `options.threads` (default 64) if you expect many tabs.
+  At most `options.max_event_polls` polls wait at once (default `threads - 4`, so 4 threads
+  stay free for clicks and page loads). Tabs over the limit get 204 with `Retry-After: 2`
+  and re-poll then; their pushes arrive late, never lost. Raise `options.threads` (default
+  16) if you expect many tabs at once.
 - Locking is per-page: requests to different page instances in the same session do not
   block each other. Session-level operations (page creation, session data) use a
   session-wide mutex.
