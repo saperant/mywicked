@@ -63,6 +63,8 @@ jobs:
           head -3 "$RUNNER_TEMP/ports/mywicked/portfile.cmake"
       - name: vcpkg install
         run: |
+          # Outside the checkout: its vcpkg.json would switch vcpkg to manifest mode.
+          cd "$RUNNER_TEMP"
           "$VCPKG_INSTALLATION_ROOT/vcpkg" install mywicked --overlay-ports="$RUNNER_TEMP/ports" \
             || { cat "$VCPKG_INSTALLATION_ROOT"/buildtrees/mywicked/*.log; exit 1; }
       - name: Build and run test_package

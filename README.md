@@ -92,7 +92,7 @@ Ready-made building blocks for web apps — see [docs/app-kit.md](docs/app-kit.m
 class MyPage : public mw::kit::BasePage {
     std::string active_nav() const override { return "/"; }
     std::vector<mw::kit::NavItem> nav_items() const override {
-        return {{"/", "Etusivu", "/"}, {"/about", "Tietoja", "/about"}};
+        return {{"/", "Home", "/"}, {"/about", "About", "/about"}};
     }
     void render_content(mw::Ui& ui) override {
         mw::kit::ToastState toast;
@@ -319,8 +319,9 @@ mywicked fits with a reverse proxy (TLS, rate limiting) and backend services.
 ## Known limitations
 
 - Each long-poll holds a server thread for up to `options.event_poll_timeout` (default 5 s).
-  Set `options.max_event_polls` to cap concurrent polls (excess gets 204, client retries),
-  and raise `options.threads` if you have many tabs. Locking is **per-page**: requests to
+  By default 16 threads, at most 12 of them long-polling (`options.max_event_polls`), so
+  clicks always get a thread; tabs over the limit re-poll every 2 s. Raise `options.threads`
+  if you have many tabs. Locking is **per-page**: requests to
   different page instances in the same session run concurrently.
 - For >1000 concurrent connections, swap cpp-httplib for an async server (Drogon,
   Boost.Beast/Asio, uWebSockets, or mongoose for embedded) — see

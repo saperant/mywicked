@@ -5,6 +5,8 @@
 #include <httplib.h>
 
 #include <atomic>
+#include <future>
+#include <thread>
 #include <iostream>
 #include <regex>
 #include <string>
@@ -135,6 +137,38 @@ int main() {
     {
         auto r = http.Get("/_mw/1/events?since=1", with_cookie);
         CHECK(r && r->status == 200 && contains(r->body, "External: 6"));
+    }
+
+    // Poll cap: with 6 threads, only 2 long polls may wait (4 threads stay free), the
+    // rest are told to come back later, and clicks still get through.
+    {
+        mw::Application small;
+        small.options.threads = 6;
+        small.options.event_poll_timeout = std::chrono::seconds(3);
+        small.mount<Counter>("/", counter_view);
+        int sp = small.start("127.0.0.1", 0);
+        httplib::Client c("127.0.0.1", sp);
+        auto first = c.Get("/");
+        httplib::Headers ck{{"Cookie", first ? match(first->get_header_value("Set-Cookie"), "(mw_sid=[0-9a-f]+)") : ""}};
+        auto body = c.Get("/?1", ck);
+        std::string html = body ? body->body : "";
+        auto poll = [&] {
+            httplib::Client pc("127.0.0.1", sp);
+            pc.set_read_timeout(10, 0);
+            return pc.Get("/_mw/1/events?since=100", ck);
+        };
+        auto p1 = std::async(std::launch::async, poll);
+        auto p2 = std::async(std::launch::async, poll);
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        auto p3 = c.Get("/_mw/1/events?since=100", ck);
+        CHECK(p3 && p3->status == 204 && p3->get_header_value("Retry-After") == "2");
+        auto click = c.Post(match(html, "hx-post=\"(/_mw/1/w[0-9a-f]+)\"[^>]*>\\+<"), ck,
+                            httplib::Params{{"_mw_csrf", match(html, "data-csrf=\"([0-9a-f]+)\"")},
+                                            {"_mw_v", match(html, "data-version=\"([0-9]+)\"")}});
+        CHECK(click && click->status == 200 && contains(click->body, "Count: 1"));
+        p1.get();
+        p2.get();
+        small.stop();
     }
 
     // stop() shuts the background server down and joins its thread.

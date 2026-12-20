@@ -87,6 +87,9 @@ constexpr std::string_view kJs = R"js(
           const gen = Number(r.headers.get('X-MW-Generation'));
           if (gen) since = gen;
           if (r.status === 200) apply(await r.text());
+          // The server is at its poll limit: come back later instead of hammering it.
+          const wait = Number(r.headers.get('Retry-After'));
+          if (wait) { await new Promise(res => setTimeout(res, wait * 1000)); continue; }
         } catch (_) { /* network error: retry after a pause */ }
         if (!polling) return;
         await new Promise(r => setTimeout(r, 100));
@@ -731,15 +734,16 @@ void Application::configure_(httplib::Server& server) {
         res.set_content(std::string(js), "application/javascript; charset=utf-8");
     });
     server.Get(R"(/_mw/(\d+)/events)", [this](const httplib::Request& req, httplib::Response& res) {
-        // Cap concurrent long-polls to protect the thread pool.
-        if (options.max_event_polls > 0) {
+        // Cap concurrent long-polls so clicks and page loads always find a free thread.
+        std::size_t cap = options.max_event_polls.value_or(options.threads > 5 ? options.threads - 4 : 1);
+        if (cap > 0) {
             std::lock_guard lock(impl_->poll_count_mtx);
-            if (impl_->poll_count >= options.max_event_polls) {
-                res.status = 204;  // client retries immediately
+            if (impl_->poll_count >= cap) {
+                res.status = 204;
+                res.set_header("Retry-After", "2");  // the client waits before re-polling
                 return;
             }
             ++impl_->poll_count;
-            res.set_header("X-mw-poll", "1");  // marker so we can decrement on completion
         }
         struct PollGuard {
             Application::Impl* impl;
@@ -749,7 +753,7 @@ void Application::configure_(httplib::Server& server) {
                     if (impl->poll_count > 0) --impl->poll_count;
                 }
             }
-        } guard{options.max_event_polls > 0 ? impl_.get() : nullptr};
+        } guard{cap > 0 ? impl_.get() : nullptr};
         impl_->handle_events(req, res);
     });
     server.Post(R"(/_mw/(\d+)/([\w-]+))", [this](const httplib::Request& req, httplib::Response& res) {
