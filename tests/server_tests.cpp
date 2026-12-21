@@ -73,6 +73,24 @@ int main() {
         CHECK(a && a->status == 200 && contains(a->body, "mwTestScript"));
     }
 
+    // WebAssembly canvas modules registered with the process are served with the
+    // right types, revalidated by ETag; unknown ones are 404.
+    {
+        mw::register_wasm_module("testmod", "export default 1;", std::string("\0asm\1\0\0\0", 8));
+        auto js = http.Get("/_mw/wasm/testmod.js");
+        CHECK(js && js->status == 200 && js->body == "export default 1;");
+        CHECK(js && contains(js->get_header_value("Content-Type"), "javascript"));
+        auto wasm = http.Get("/_mw/wasm/testmod.wasm");
+        CHECK(wasm && wasm->status == 200 && wasm->body.size() == 8);
+        CHECK(wasm && wasm->get_header_value("Content-Type") == "application/wasm");
+        auto etag = wasm ? wasm->get_header_value("ETag") : "";
+        CHECK(!etag.empty());
+        auto again = http.Get("/_mw/wasm/testmod.wasm", {{"If-None-Match", etag}});
+        CHECK(again && again->status == 304);
+        auto missing = http.Get("/_mw/wasm/nope.js");
+        CHECK(missing && missing->status == 404);
+    }
+
     // GET / creates page instance 1 and redirects there, setting the session cookie.
     std::string cookie;
     {
@@ -92,6 +110,9 @@ int main() {
         CHECK(contains(page, "Count: 0"));
         // The default CSP allows only same-origin scripts, so the page must have no inline script.
         CHECK(r && contains(r->get_header_value("Content-Security-Policy"), "script-src 'self'"));
+        // ...and WebAssembly compilation, for wasm_canvas(), without JavaScript eval.
+        CHECK(r && contains(r->get_header_value("Content-Security-Policy"), "'wasm-unsafe-eval'"));
+        CHECK(r && !contains(r->get_header_value("Content-Security-Policy"), "'unsafe-eval'"));
         CHECK(!std::regex_search(page, std::regex("<script>[^<]")));
         CHECK(contains(page, "src=\"/_mw/client.js\""));
         CHECK(contains(page, "src=\"/_mw/app.js\""));

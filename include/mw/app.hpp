@@ -54,6 +54,14 @@ struct HttpResponse {
 
 using RouteHandler = std::function<void(const HttpRequest&, HttpResponse&)>;
 
+// Makes a WebAssembly canvas module available to every Application in the
+// process, served at /_mw/wasm/<name>.js and /_mw/wasm/<name>.wasm for
+// Ui::wasm_canvas(). mywicked_add_wasm_module() in CMake calls it at startup
+// with the files it compiled into the program; call it yourself to serve a
+// module built elsewhere. The bytes are copied; a second call with the same
+// name replaces the module, also while serving.
+void register_wasm_module(std::string_view name, std::string_view js, std::string_view wasm);
+
 // Pluggable session persistence. The default (nullptr) keeps sessions in
 // memory. Implement load/save to persist sessions externally (Redis, DB, …).
 // save() is called after every request that touched the session; load() is
@@ -93,10 +101,12 @@ public:
         // How long a long-poll waits for an invalidate before returning 204.
         std::chrono::seconds event_poll_timeout{5};
         // Security headers sent with every HTML response. Set to empty to disable.
+        // 'wasm-unsafe-eval' lets pages compile WebAssembly (Ui::wasm_canvas());
+        // it does not allow eval() of JavaScript.
         // Defaults are safe for most deployments; behind a TLS-terminating proxy
         // you may want HSTS enabled.
         std::string content_security_policy =
-            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+            "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; "
             "img-src 'self' data:; connect-src 'self'; frame-ancestors 'self'; "
             "base-uri 'self'; form-action 'self'";
         std::string referrer_policy = "strict-origin-when-cross-origin";

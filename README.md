@@ -80,7 +80,7 @@ enough). Full example: [`examples/embed.cpp`](examples/embed.cpp).
 | host | `mw/wasm.hpp` | `wasm::Host`: Emscripten bindings driven by `web/mw.js`, plus canvas drawing handles |
 | kit | `mw/app_kit.hpp` | `BasePage` (layout + nav), `form()`, `modal()`, `tabs()`, `data_table()`, `toast()`, `pagination()` |
 
-CMake targets: `mw_core` (layers 0-2), `mw_server`, `mw_wasm`, plus examples `demo`, `toaster`, `embed`.
+CMake targets: `mw_core` (layers 0-2), `mw_server`, `mw_wasm`, plus examples `demo`, `toaster`, `embed`, `scene3d` (its WebAssembly half needs Emscripten).
 Consume as a package (vcpkg or `cmake --install`): `find_package(mywicked CONFIG REQUIRED)`
 and link `mywicked::core`, `mywicked::server`, or `mywicked::wasm`.
 
@@ -128,7 +128,7 @@ Build optimized: `cmake -S . -B build -DCMAKE_BUILD_TYPE=MinSizeRel && cmake --b
 Task-oriented guides live in [docs/](docs/README.md):
 [getting started](docs/getting-started.md) · [views and widgets](docs/views-and-widgets.md) ·
 [state and pages](docs/state-and-pages.md) · [HTML layer](docs/html-layer.md) ·
-[server host](docs/server-host.md) · [WebAssembly host + canvas](docs/wasm-host.md) ·
+[server host](docs/server-host.md) · [WebAssembly canvases on server pages](docs/wasm-canvas.md) · [WebAssembly host + canvas](docs/wasm-host.md) ·
 [application kit](docs/app-kit.md) · [architecture & ecosystem](docs/architecture.md) ·
 [security guide](docs/security.md)
 
@@ -171,6 +171,11 @@ Hosts only move events in and HTML out.
   Enabled by default with `options.page_history_versions = 20`; set to 0 to disable.
   Requires the page to implement `save()` / `restore()`.
 - Server push fans out to every connected tab of a page instance, not just one stream.
+- WebAssembly canvases: `ui.wasm_canvas(key, module, w, h, params)` puts a canvas on a server
+  page that a WebAssembly module draws on (3D, plots). `mywicked_add_wasm_module()` builds the
+  module with Emscripten in the same CMake build and compiles it into the server binary; the
+  server sends parameters, the module draws, and changes reach it live. See
+  [docs/wasm-canvas.md](docs/wasm-canvas.md) and `examples/scene3d.cpp`.
 
 ## WebAssembly host
 

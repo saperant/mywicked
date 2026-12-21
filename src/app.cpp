@@ -58,6 +58,12 @@ constexpr std::string_view kJs = R"js(
       const cur = el.id && document.getElementById(el.id);
       if (!cur) continue;
       el.removeAttribute('hx-swap-oob');
+      // hx-preserve, as htmx does it: keep the live element (a WebAssembly canvas
+      // and its GL context) in place of its fresh copy.
+      for (const p of el.querySelectorAll('[hx-preserve][id]')) {
+        const live = document.getElementById(p.id);
+        if (live) p.replaceWith(live);
+      }
       const active = document.activeElement;
       const keep = active && active.id && cur.contains(active)
         ? { id: active.id, start: active.selectionStart, end: active.selectionEnd } : null;
@@ -99,6 +105,82 @@ constexpr std::string_view kJs = R"js(
     // Stop polling when the page is hidden for a long time is left to the browser's
     // fetch lifecycle; the server times out idle polls in ~5 s.
   }
+  // WebAssembly canvases (Ui::wasm_canvas): load /_mw/wasm/<module>.js once,
+  // run one view per <canvas data-mw-wasm>, call its frame() every animation
+  // frame and pass it new parameters when its wrapper's data-mw-params changes.
+  // The canvas element itself is hx-preserve'd across swaps.
+  const wasmModules = new Map();  // module name -> Promise of the instance
+  const wasmViews = new Map();    // canvas id -> { el, mod, handle, sent }
+  const loadWasm = (name) => {
+    if (!wasmModules.has(name)) {
+      wasmModules.set(name, import('/_mw/wasm/' + encodeURIComponent(name) + '.js').then((m) => m.default()));
+    }
+    return wasmModules.get(name);
+  };
+  const paramsOf = (el) => {
+    const w = el.closest('[data-mw-params]');
+    return w ? w.dataset.mwParams : '';
+  };
+  const syncParams = (v) => {
+    if (!v.handle) return;
+    const q = paramsOf(v.el);
+    if (q === v.sent) return;
+    v.sent = q;
+    v.mod.ccall('mw_canvas_params', 'number', ['number', 'string'], [v.handle, q]);
+  };
+  const startView = (el) => {
+    const v = { el, mod: null, handle: 0, sent: null };
+    wasmViews.set(el.id, v);
+    el.dataset.mwWasmState = 'loading';
+    loadWasm(el.dataset.mwWasm).then((mod) => {
+      if (wasmViews.get(el.id) !== v) return;  // gone while loading
+      v.mod = mod;
+      v.handle = mod.ccall('mw_canvas_create', 'number', ['string', 'string'], [el.dataset.mwView || '', el.id]);
+      if (!v.handle) { el.dataset.mwWasmState = 'error'; return; }
+      syncParams(v);
+      el.dataset.mwWasmState = 'running';
+      v.t0 = v.last = performance.now();
+      wasmTick();
+    }, (err) => {
+      el.dataset.mwWasmState = 'error';
+      console.error('mywicked: WebAssembly module ' + el.dataset.mwWasm + ' failed to load', err);
+    });
+  };
+  const scanWasm = () => {
+    for (const el of document.querySelectorAll('canvas[data-mw-wasm][id]')) {
+      const v = wasmViews.get(el.id);
+      if (!v || v.el !== el) { if (v) stopView(el.id, v); startView(el); } else syncParams(v);
+    }
+    for (const [id, v] of wasmViews) if (!v.el.isConnected) stopView(id, v);
+  };
+  const stopView = (id, v) => {
+    wasmViews.delete(id);
+    if (v.handle) v.mod.ccall('mw_canvas_destroy', null, ['number'], [v.handle]);
+    v.handle = 0;
+  };
+  let wasmFrame = 0;
+  const wasmTick = () => {
+    if (wasmFrame) return;
+    wasmFrame = requestAnimationFrame((now) => {
+      wasmFrame = 0;
+      let any = false;
+      for (const [id, v] of wasmViews) {
+        if (!v.handle) continue;
+        const dt = Math.max(0, now - v.last) / 1000;
+        v.last = now;
+        const rc = v.mod.ccall('mw_canvas_frame', 'number', ['number', 'number', 'number'],
+                               [v.handle, Math.max(0, now - v.t0) / 1000, dt]);
+        // The view threw (logged by the module): stop it rather than repeat the error.
+        if (rc !== 0) { v.el.dataset.mwWasmState = 'error'; stopView(id, v); } else any = true;
+      }
+      if (any) wasmTick();
+    });
+  };
+  // Swaps happen synchronously; the observer runs before the next paint.
+  new MutationObserver(scanWasm).observe(document.body, {
+    childList: true, subtree: true, attributes: true, attributeFilter: ['data-mw-params'],
+  });
+  scanWasm();
   // Elements marked data-mw-dismiss (kit::toast) remove themselves when clicked.
   document.addEventListener('click', (e) => {
     const el = e.target.closest && e.target.closest('[data-mw-dismiss]');
@@ -190,6 +272,28 @@ Params all_cookies(const httplib::Request& req) {
 void add_cookies(httplib::Response& res, const std::vector<Cookie>& cookies) {
     // Several headers of one name are allowed; httplib keeps them all.
     for (const auto& c : cookies) res.headers.emplace("Set-Cookie", set_cookie_header(c));
+}
+
+// WebAssembly canvas modules (register_wasm_module), shared by every Application.
+struct WasmModule {
+    std::string js, wasm, etag;
+};
+
+struct WasmModules {
+    std::mutex mtx;
+    std::unordered_map<std::string, std::shared_ptr<const WasmModule>> by_name;
+};
+
+WasmModules& wasm_modules() {
+    static WasmModules m;
+    return m;
+}
+
+std::shared_ptr<const WasmModule> find_wasm_module(const std::string& name) {
+    auto& m = wasm_modules();
+    std::lock_guard lock(m.mtx);
+    auto it = m.by_name.find(name);
+    return it == m.by_name.end() ? nullptr : it->second;
 }
 
 std::string url_encode(std::string_view s) {
@@ -639,6 +743,19 @@ struct Application::Impl {
 Application::Application() : impl_(std::make_unique<Impl>(*this)) {}
 Application::~Application() { stop(); }
 
+void register_wasm_module(std::string_view name, std::string_view js, std::string_view wasm) {
+    auto mod = std::make_shared<WasmModule>();
+    mod->js = js;
+    mod->wasm = wasm;
+    std::uint64_t h = 14695981039346656037ull;
+    for (auto part : {js, std::string_view("\0", 1), wasm})
+        for (unsigned char c : part) { h ^= c; h *= 1099511628211ull; }
+    mod->etag = std::format("\"{:016x}\"", h);
+    auto& m = wasm_modules();
+    std::lock_guard lock(m.mtx);
+    m.by_name[std::string(name)] = std::move(mod);
+}
+
 void Application::add_css(std::string_view css) { impl_->css += css; }
 
 void Application::add_script(std::string_view js) { impl_->scripts += js; }
@@ -715,6 +832,28 @@ void Application::configure_(httplib::Server& server) {
     server.Get(R"(/_mw/client.js)", [](const httplib::Request&, httplib::Response& res) {
         res.set_header("Cache-Control", "no-cache");
         res.set_content(std::string(kJs), "application/javascript; charset=utf-8");
+    });
+    // WebAssembly canvas modules: the Emscripten loader, and the module it fetches
+    // next to itself. Revalidated on each page load (ETag), so a rebuilt server
+    // never runs a stale module from the browser cache.
+    server.Get(R"(/_mw/wasm/([\w-]+)\.(js|wasm))", [](const httplib::Request& req, httplib::Response& res) {
+        auto mod = find_wasm_module(req.matches[1]);
+        if (!mod) {
+            res.status = 404;
+            res.set_content("no WebAssembly module '" + std::string(req.matches[1]) + "' in this server",
+                            "text/plain; charset=utf-8");
+            return;
+        }
+        bool is_js = req.matches[2] == "js";
+        res.set_header("Cache-Control", "no-cache");
+        res.set_header("ETag", mod->etag);
+        res.set_header("X-Content-Type-Options", "nosniff");
+        if (req.get_header_value("If-None-Match") == mod->etag) {
+            res.status = 304;
+            return;
+        }
+        if (is_js) res.set_content(mod->js, "text/javascript; charset=utf-8");
+        else res.set_content(mod->wasm, "application/wasm");
     });
     server.Get(R"(/_mw/app.js)", [this](const httplib::Request&, httplib::Response& res) {
         res.set_header("Cache-Control", "no-cache");

@@ -1,6 +1,7 @@
 #include "mw/ui.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <charconv>
 
 namespace mw {
@@ -336,6 +337,46 @@ std::string Ui::canvas(std::string_view key, int width, int height, const Canvas
     if (!opts.style.empty()) c.set(html::attr("style", opts.style));
     if (!opts.fallback.empty()) c.append(html::text(opts.fallback));
     add(std::move(c));
+    return id;
+}
+
+namespace {
+
+std::string form_encode(std::string_view s) {
+    static constexpr char hex[] = "0123456789ABCDEF";
+    std::string out;
+    for (unsigned char c : s) {
+        if (std::isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') {
+            out += static_cast<char>(c);
+        } else {
+            out += '%';
+            out += hex[c >> 4];
+            out += hex[c & 15];
+        }
+    }
+    return out;
+}
+
+}  // namespace
+
+std::string Ui::wasm_canvas(std::string_view key, std::string_view module, int width, int height,
+                            const WasmParams& params, const WasmCanvasOptions& opts) {
+    auto id = dom_id('c', claim(key, "wasm canvas"));
+    std::string query;
+    for (const auto& [k, v] : params) {
+        if (!query.empty()) query += '&';
+        query += form_encode(k) + '=' + form_encode(v);
+    }
+    // The browser keeps the <canvas> element across swaps (hx-preserve), so its
+    // pixels and GL context survive; the parameters travel on the wrapper.
+    auto c = html::canvas(html::id(id), html::attr("width", std::to_string(width)),
+                          html::attr("height", std::to_string(height)), html::attr("hx-preserve", "true"),
+                          html::attr("data-mw-wasm", std::string(module)), html::attr("data-mw-view", opts.view));
+    if (!opts.style.empty()) c.set(html::attr("style", opts.style));
+    if (!opts.fallback.empty()) c.append(html::text(opts.fallback));
+    auto wrap = html::div(html::cls(opts.cls.empty() ? "mw-wasm" : "mw-wasm " + opts.cls),
+                          html::attr("data-mw-params", query), std::move(c));
+    add(std::move(wrap));
     return id;
 }
 

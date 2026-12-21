@@ -1,5 +1,5 @@
 // Browser smoke test: real Chromium against the example servers, so htmx, the CSP,
-// CSRF and server push are exercised together the way a user hits them.
+// CSRF, server push and WebAssembly canvases are exercised together the way a user hits them.
 //
 //   node tests/browser_smoke.mjs <build-dir>      (needs the `playwright` package)
 import { spawn } from 'node:child_process';
@@ -36,7 +36,8 @@ async function newPage(browser, errors) {
   return page;
 }
 
-const browser = await chromium.launch();
+// SwiftShader gives headless Chromium WebGL2 without a GPU (scene3d).
+const browser = await chromium.launch({ args: ['--enable-unsafe-swiftshader'] });
 const procs = [];
 try {
   // demo: clicks reach the server and update the page.
@@ -89,6 +90,55 @@ try {
     await clicker.click('.mw-toast');
     check((await clicker.$('.mw-toast')) === null, 'toaster: toast dismissed on click');
     check(errors.length === 0, `toaster: no console errors${errors.length ? ': ' + errors.join(' | ') : ''}`);
+  }
+
+  // scene3d: a WebAssembly module, compiled into the server binary, draws a cube on a
+  // canvas; server state (a select, a push from the program's thread) reaches it live.
+  procs.push(await serve('scene3d', ['18083', '60'], 18083));
+  if ((await fetch('http://127.0.0.1:18083/_mw/wasm/scene3d.wasm')).status !== 200) {
+    console.log('skip scene3d: built without Emscripten, so it has no WebAssembly module');
+  } else {
+    const errors = [];
+    const page = await newPage(browser, errors);
+    await page.goto('http://127.0.0.1:18083/');
+    await page.waitForFunction(() => document.querySelector('canvas')?.dataset.mwWasmState === 'running',
+                               null, { timeout: 10000 })
+      .then(() => check(true, 'scene3d: module loads and runs under the default CSP'),
+            () => check(false, 'scene3d: module loads and runs under the default CSP'));
+    // The pixel in the middle of the canvas, from a screenshot (WebGL buffers are not readable later).
+    const centre = async () => {
+      const png = (await page.locator('canvas').screenshot()).toString('base64');
+      return page.evaluate(async (data) => {
+        const img = new Image();
+        img.src = 'data:image/png;base64,' + data;
+        await img.decode();
+        const c = document.createElement('canvas');
+        c.width = img.width; c.height = img.height;
+        const g = c.getContext('2d');
+        g.drawImage(img, 0, 0);
+        return [...g.getImageData(img.width >> 1, img.height >> 1, 1, 1).data.slice(0, 3)];
+      }, png);
+    };
+    const [r0, , b0] = await centre();
+    check(r0 > b0 + 40, `scene3d: cube drawn in the default orange (rgb ${await centre()})`);
+    await page.evaluate(() => { window.firstCanvas = document.querySelector('canvas'); });
+    await page.selectOption('select', '#3b82e8');
+    await page.waitForFunction(() => document.querySelector('.mw-wasm').dataset.mwParams.includes('3b82e8'),
+                               null, { timeout: 5000 });
+    await sleep(300);
+    const [r1, , b1] = await centre();
+    check(b1 > r1 + 40, `scene3d: color change reaches the running view (rgb ${r1},${b1})`);
+    check(await page.evaluate(() => window.firstCanvas === document.querySelector('canvas')),
+          'scene3d: the canvas element survives the swap');
+    await page.check('input[type=checkbox]');
+    const params = () => page.evaluate(() => document.querySelector('.mw-wasm').dataset.mwParams);
+    const before = await params();
+    await sleep(1200);
+    check((await params()) !== before, 'scene3d: the server thread pushes new parameters');
+    check(await page.evaluate(() => window.firstCanvas === document.querySelector('canvas')
+                                    && document.querySelector('canvas').dataset.mwWasmState === 'running'),
+          'scene3d: the same view keeps running through pushes');
+    check(errors.length === 0, `scene3d: no console errors${errors.length ? ': ' + errors.join(' | ') : ''}`);
   }
 } finally {
   await browser.close();

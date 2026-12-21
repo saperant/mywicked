@@ -132,6 +132,18 @@ struct CanvasOptions {
     std::string fallback;  // inner text, shown by browsers without <canvas>
 };
 
+// Parameters a WebAssembly canvas view receives from the server, in order.
+using WasmParams = std::vector<std::pair<std::string, std::string>>;
+
+struct WasmCanvasOptions {
+    // The view inside the module to run (mw::wasm::CanvasView, registered with
+    // MW_CANVAS_VIEW). Empty = the module's first registered view.
+    std::string view;
+    std::string cls;
+    std::string style;
+    std::string fallback;  // inner text, shown by browsers without <canvas>
+};
+
 struct RegionOptions {
     std::string tag = "div";
     std::string cls;
@@ -243,6 +255,14 @@ public:
     // HTML: when a region swap replaces the element, web/mw.js reports the new
     // element so the view can redraw.
     std::string canvas(std::string_view key, int width, int height, const CanvasOptions& opts = {});
+    // A <canvas> drawn by a WebAssembly module that the server serves at
+    // /_mw/wasm/<module>.js (built with mywicked_add_wasm_module() in CMake).
+    // The browser loads the module once and runs its view on the canvas; the
+    // view draws every animation frame. `params` reach the view's params()
+    // live: when they change, the region re-renders and the running view gets
+    // the new values, keeping its canvas and GL context. Returns the DOM id.
+    std::string wasm_canvas(std::string_view key, std::string_view module, int width, int height,
+                            const WasmParams& params = {}, const WasmCanvasOptions& opts = {});
 
     // ---- Layout -------------------------------------------------------------
 

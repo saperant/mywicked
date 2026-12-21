@@ -22,11 +22,15 @@ Threat model, built-in protections, and a production checklist for mywicked apps
 Every HTML and event response includes:
 
 ```
-Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; ...
+Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; ...
 X-Frame-Options: SAMEORIGIN
 X-Content-Type-Options: nosniff
 Referrer-Policy: strict-origin-when-cross-origin
 ```
+
+`'wasm-unsafe-eval'` lets pages compile WebAssembly for `ui.wasm_canvas()`
+([WebAssembly canvases](wasm-canvas.md)). It does not allow `eval()` of JavaScript; remove it
+if your pages use no WebAssembly.
 
 Session cookie: `HttpOnly; SameSite=Lax; Path=/` (+ `Secure` when `options.secure_cookies = true`).
 
@@ -41,7 +45,7 @@ app.options.hsts = true;
 
 // Custom CSP (adjust for your app's needs)
 app.options.content_security_policy =
-    "default-src 'self'; script-src 'self'; style-src 'self'; ...";
+    "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; ...";
 
 // Resource limits
 app.options.max_event_polls = 200;           // cap concurrent long-polls

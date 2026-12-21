@@ -76,6 +76,9 @@ else()
   endif()
   find_package(Threads REQUIRED)
 
+  # mywicked_add_wasm_module(): WebAssembly canvas modules compiled into a server.
+  include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/MywickedWasm.cmake)
+
   add_library(mw_server src/app.cpp)
   add_library(mywicked::server ALIAS mw_server)
 
@@ -107,6 +110,12 @@ else()
     # Embedding in an existing main loop: Application::start() + invalidate().
     add_executable(embed examples/embed.cpp)
     target_link_libraries(embed PRIVATE mw_server)
+
+    # A server page with a WebAssembly 3D canvas, both built here and shipped as one
+    # binary. Without Emscripten the module is skipped and the canvas stays blank.
+    add_executable(scene3d examples/scene3d.cpp)
+    target_link_libraries(scene3d PRIVATE mw_server)
+    mywicked_add_wasm_module(scene3d scene3d SOURCES examples/scene3d_view.cpp)
   endif()
 endif()
 
@@ -117,6 +126,13 @@ if(MW_BUILD_TESTS)
   add_executable(mw_tests tests/tests.cpp)
   target_link_libraries(mw_tests PRIVATE mw_core)
   add_test(NAME mw_tests COMMAND mw_tests)
+
+  # The WebAssembly canvas view runtime (Emscripten only; runs in node).
+  if(EMSCRIPTEN)
+    add_executable(mw_canvas_view_tests tests/canvas_view_tests.cpp src/canvas_view.cpp)
+    target_include_directories(mw_canvas_view_tests PRIVATE include)
+    add_test(NAME mw_canvas_view_tests COMMAND mw_canvas_view_tests)
+  endif()
 
   # HTTP-level tests: a real server on a free port (native only).
   if(TARGET mw_server)
@@ -171,6 +187,14 @@ write_basic_package_version_file(
   ${CMAKE_CURRENT_BINARY_DIR}/mywickedConfigVersion.cmake
   VERSION ${PROJECT_VERSION}
   COMPATIBILITY SameMajorVersion)
+
+# mywicked_add_wasm_module() for packages: the helper, the nested project and its runtime.
+install(FILES cmake/MywickedWasm.cmake cmake/embed_wasm.cmake
+  DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/mywicked)
+install(FILES cmake/wasm_module/CMakeLists.txt src/canvas_view.cpp
+  DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/mywicked/wasm_module)
+install(FILES include/mw/canvas_view.hpp
+  DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/mywicked/wasm_module/include/mw)
 
 install(FILES
   ${CMAKE_CURRENT_BINARY_DIR}/mywickedConfig.cmake

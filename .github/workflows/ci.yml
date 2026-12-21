@@ -15,13 +15,21 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y cmake g++
+      # For the WebAssembly half of examples/scene3d, built by the same native build.
+      - name: Setup Emscripten
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 3.1.61
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
       - name: Build
         run: cmake --build build -j
       - name: Test
         run: ctest --test-dir build --output-on-failure
-      - name: Browser smoke test (Chromium against demo and embed)
+      # So the browser test below cannot skip scene3d for lack of its module.
+      - name: WebAssembly module compiled into scene3d
+        run: strings build/scene3d | grep -q createMwCanvasModule
+      - name: Browser smoke test (Chromium against demo, embed, toaster and scene3d)
         run: |
           npm install --no-save playwright@1
           npx playwright install --with-deps chromium

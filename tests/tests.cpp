@@ -536,6 +536,34 @@ static void test_canvas_widget() {
     CHECK(threw);
 }
 
+static void test_wasm_canvas_widget() {
+    double speed = 0.5;
+    std::string id;
+    Harness app{[&](mw::Ui& ui) {
+        ui.region("scene", [&] {
+            id = ui.wasm_canvas("cube", "scene3d", 480, 320,
+                                {{"speed", std::format("{}", speed)}, {"color", "#e8743b"}, {"label", "a b&c"}},
+                                {.view = "cube", .fallback = "No WebGL"});
+        });
+        if (ui.button("Go")) {
+        }
+    }};
+    auto page = app.open();
+    CHECK(contains(page, R"(<canvas id=")" + id + R"(")"));
+    CHECK(contains(page, R"(data-mw-wasm="scene3d")"));
+    CHECK(contains(page, R"(data-mw-view="cube")"));
+    CHECK(contains(page, R"(hx-preserve="true")"));
+    // Form-encoded parameters on the wrapper, which is re-sent when they change.
+    CHECK(contains(page, R"(data-mw-params="speed=0.5&amp;color=%23e8743b&amp;label=a%20b%26c")"));
+    CHECK(contains(page, ">No WebGL</canvas>"));
+
+    CHECK(app.fire({.target = "nothing"}).empty());
+    speed = 2;
+    auto delta = app.fire({.target = "nothing"});
+    CHECK(contains(delta, "speed=2&amp;"));
+    CHECK(contains(delta, R"(hx-preserve="true")"));
+}
+
 int main() {
     test_html();
     test_select();
@@ -559,6 +587,7 @@ int main() {
     test_radio_group();
     test_table();
     test_canvas_widget();
+    test_wasm_canvas_widget();
     if (failures) {
         std::cerr << failures << " check(s) failed\n";
         return 1;

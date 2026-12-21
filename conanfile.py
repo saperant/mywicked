@@ -47,6 +47,9 @@ class MywickedConan(ConanFile):
 
     def package_info(self):
         self.cpp_info.set_property("cmake_file_name", "mywicked")
+        # mywicked_add_wasm_module(), included by find_package(mywicked) like the CMake config does.
+        self.cpp_info.set_property("cmake_build_modules", [os.path.join("lib", "cmake", "mywicked", "MywickedWasm.cmake")])
+        self.cpp_info.builddirs = [os.path.join("lib", "cmake", "mywicked")]
         core = self.cpp_info.components["core"]
         core.set_property("cmake_target_name", "mywicked::core")
         core.libs = ["mw_core"]
