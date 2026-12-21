@@ -3,6 +3,21 @@
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org);
 before 1.0, minor versions may change the API.
 
+## [Unreleased]
+
+### Added
+- WebAssembly canvases on server pages: `Ui::wasm_canvas()` emits a canvas that a
+  WebAssembly module (`mw/canvas_view.hpp`, `MW_CANVAS_VIEW`) draws on, with parameters from
+  the server delivered live; the canvas and its GL context survive region swaps.
+- CMake `mywicked_add_wasm_module()`: builds the module with Emscripten in a nested build and
+  compiles it into the server binary, served at `/_mw/wasm/<name>.{js,wasm}`; skipped cleanly
+  without Emscripten. Also `mw::register_wasm_module()` for modules built elsewhere.
+- `examples/scene3d.cpp`: a WebGL2 cube driven by server-side controls and server pushes.
+
+### Changed
+- The default CSP adds `'wasm-unsafe-eval'` to `script-src` so pages can compile
+  WebAssembly (no JavaScript eval).
+
 ## [0.1.0] - unreleased
 
 First tagged release.
